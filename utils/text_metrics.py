@@ -37,7 +37,7 @@ _SENTENCE_BREAK_RE = re.compile(
 _TERMINATED_RE = re.compile(r"[.,;:!?\-\u2013\u2014]$")
 
 
-def _paragraphs(text: str) -> list[str]:
+def split_paragraphs(text: str) -> list[str]:
     """Join wrapped lines into paragraphs, dropping headings and other short labels."""
     paragraphs: list[str] = []
     current: list[str] = []
@@ -68,7 +68,7 @@ def split_sentences(text: str) -> list[str]:
     sentence. Headings and other short unpunctuated lines are left out.
     """
     sentences: list[str] = []
-    for paragraph in _paragraphs(text):
+    for paragraph in split_paragraphs(text):
         pending = ""
         for chunk in _SENTENCE_BREAK_RE.split(paragraph):
             pending = f"{pending} {chunk}".strip() if pending else chunk.strip()

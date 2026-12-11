@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 from datetime import datetime
 from html import escape
@@ -10,31 +11,38 @@ from pathlib import Path
 import streamlit as st
 
 from config import APP_NAME, ASSETS_DIR, DEV_MODE, OPENAI_MODEL
-from feedback.ai_suggestions import RewriteError, suggest_rewording
-from feedback.citation_checker import analyse_citations
+from feedback.ai_suggestions import RewriteError
+from feedback.citation_checker import analyse_citations, split_reference_list
 from feedback.findings import SEVERITIES, SEVERITY_LABELS, build_findings, count_by_severity
 from feedback.math_checker import check_math_definitions
+from feedback.rewrite import (
+    final_text,
+    limit_passages,
+    plan_latex_passages,
+    plan_passages,
+    rewrite_passages,
+)
 from parsers import extract_document
+from reports.docx_generator import generate_tracked_changes_docx
 from reports.pdf_generator import generate_clean_rewrite_pdf, generate_report_pdf
 from reports.report_generator import generate_markdown_report
 from utils.diff_utils import diff_highlight
-from utils.sections import extract_section
+from utils.sections import latex_body, latex_sections, list_sections
 from utils.text_metrics import readability_metrics
 
 LOGGER = logging.getLogger(__name__)
 
-REWRITE_MAX_CHARS = 3000
+# Most text one rewrite request may cover: about six pages.
+REWRITE_MAX_CHARS = 20_000
+WHOLE_DOCUMENT = "Whole document"
+USE_REWRITE = "Use the rewrite"
+KEEP_ORIGINAL = "Keep my text"
 SAMPLE_PATH = ASSETS_DIR / "sample_manuscript.tex"
 SAMPLE_NAME = "Sample paper"
 
 STEPS = ["1 · Report", "2 · Improve", "3 · Export"]
 
 # Customer-facing labels mapped to what the rewrite helper needs.
-REWRITE_PARTS = {
-    "Abstract": "abstract",
-    "Introduction": "introduction",
-    "Start of the document": "full",
-}
 REWRITE_AUDIENCES = {
     "Specialists in my field": "specialists in the field",
     "Researchers in other fields": "researchers from neighbouring fields",
@@ -66,9 +74,12 @@ def init_session_state() -> None:
         "citation_summary": [],
         "bib_name": None,
         "bib_text": "",
-        "suggestion": "",
-        "rewrite_source": "",
+        "is_latex": False,
+        "rewrite_items": [],
+        "rewrite_accepted": [],
+        "rewrite_section": "",
         "rewrite_note": "",
+        "rewrite_run": 0,
         "last_step": STEPS[0],
     }
     for key, value in defaults.items():
@@ -110,8 +121,10 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     st.session_state.math_issues = check_math_definitions(check_text)
     st.session_state.bib_name = None
     st.session_state.bib_text = ""
-    st.session_state.suggestion = ""
-    st.session_state.rewrite_source = ""
+    st.session_state.is_latex = Path(name).suffix.lower() == ".tex"
+    st.session_state.rewrite_items = []
+    st.session_state.rewrite_accepted = []
+    st.session_state.rewrite_section = ""
     st.session_state.rewrite_note = ""
     st.session_state.last_step = STEPS[0]
     st.session_state.pop("step_choice", None)
@@ -129,6 +142,28 @@ def reset_document() -> None:
 def go_to(step: str) -> None:
     """Move to another step of the flow (button callback)."""
     st.session_state.step_choice = step
+
+
+def set_decision(index: int, key: str) -> None:
+    """Record the author's choice for one paragraph (radio callback)."""
+    st.session_state.rewrite_accepted[index] = st.session_state[key] == USE_REWRITE
+
+
+def set_all_decisions(use_rewrite: bool) -> None:
+    """Use or decline every changed paragraph (button callback)."""
+    st.session_state.rewrite_accepted = [
+        use_rewrite and item.changed for item in st.session_state.rewrite_items
+    ]
+    # New widget keys, so the radios pick up the new values.
+    st.session_state.rewrite_run += 1
+
+
+def accepted_rewrite() -> str:
+    """The section as the author has chosen it, or an empty string without a rewrite."""
+    items = st.session_state.rewrite_items
+    if not any(item.changed for item in items):
+        return ""
+    return final_text(items, st.session_state.rewrite_accepted)
 
 
 def remove_bib() -> None:
@@ -255,8 +290,8 @@ def render_landing() -> None:
         ),
         (
             "Clearer wording on request",
-            "Choose a section and how much to change. You see the suggestion beside your "
-            "original, with every change marked, and decide what to keep.",
+            "Choose a section and how much to change. Every change is marked, you decide "
+            "paragraph by paragraph, and you download the result with tracked changes.",
         ),
     ]
     for column, (title, text) in zip(st.columns(3, gap="medium"), cards, strict=True):
@@ -286,8 +321,8 @@ def render_landing() -> None:
         '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
         "The checks run inside this app. Your file is held in memory for your session and is "
         "not saved; closing the tab discards it.<br>"
-        "Text leaves the app only if you ask for a rewrite. The passage you choose, up to "
-        f"{REWRITE_MAX_CHARS:,} characters, is then sent to OpenAI to produce the suggestion."
+        "Text leaves the app only if you ask for a rewrite. The part you choose is then "
+        "sent to OpenAI to produce the suggestion."
         "<br>ScholarFix is an automated check of the writing and references. It does not "
         "judge whether the science is correct.</div>"
     )
@@ -416,17 +451,154 @@ def render_report_step() -> None:
     st.button("Next: improve the writing", type="primary", on_click=go_to, args=(STEPS[1],))
 
 
+def rewrite_choices() -> dict[str, str]:
+    """Parts of the manuscript that can be rewritten, as label -> text."""
+    if st.session_state.is_latex:
+        source = st.session_state.check_text
+        sections = latex_sections(source)
+        whole = latex_body(source)
+    else:
+        sections = list_sections(st.session_state.raw_text)
+        whole, _references = split_reference_list(st.session_state.raw_text)
+
+    choices: dict[str, str] = {}
+    for name, body in sections:
+        choices.setdefault(f"{name} ({len(body.split()):,} words)", body)
+    choices[WHOLE_DOCUMENT] = whole
+    return choices
+
+
+def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) -> None:
+    """Rewrite the chosen part and store the result."""
+    latex = st.session_state.is_latex
+    passages = plan_latex_passages(text) if latex else plan_passages(text)
+    passages, was_cut = limit_passages(passages, REWRITE_MAX_CHARS)
+    temperature, instruction = REWRITE_AMOUNTS[amount]
+
+    progress = st.progress(0.0, text="Rewriting...")
+    try:
+        items = rewrite_passages(
+            passages,
+            tone=tone,
+            audience=REWRITE_AUDIENCES[audience],
+            instruction=instruction,
+            temperature=temperature,
+            model=OPENAI_MODEL,
+            latex=latex,
+            on_progress=lambda done, total: progress.progress(
+                done / total, text=f"Rewritten {done} of {total} paragraphs"
+            ),
+        )
+    except RewriteError as exc:
+        items, error = [], str(exc)
+    else:
+        failures = [item.error for item in items if item.error]
+        error = failures[0] if failures and not any(item.changed for item in items) else ""
+    progress.empty()
+
+    if error or not items:
+        st.error("We could not produce a rewrite just now. Please try again in a moment.")
+        if DEV_MODE and error:
+            st.caption(f"Developer detail: {error}")
+        return
+
+    notes = []
+    if was_cut:
+        notes.append(
+            f"This part is longer than one request covers ({REWRITE_MAX_CHARS:,} characters), "
+            "so only the beginning was rewritten."
+        )
+    failed = sum(bool(item.error) for item in items)
+    if failed:
+        notes.append(
+            f"{failed} {'paragraph' if failed == 1 else 'paragraphs'} could not be rewritten "
+            "and were left as written."
+        )
+    st.session_state.rewrite_items = items
+    st.session_state.rewrite_accepted = [item.changed for item in items]
+    st.session_state.rewrite_section = label.split(" (")[0]
+    st.session_state.rewrite_note = " ".join(notes)
+    st.session_state.rewrite_run += 1
+
+
+def render_rewrite_review() -> None:
+    """Show each rewritten paragraph with a choice to use it or keep the original."""
+    items = st.session_state.rewrite_items
+    accepted = st.session_state.rewrite_accepted
+    changed = [index for index, item in enumerate(items) if item.changed]
+
+    st.divider()
+    st.html(
+        f'<div class="group-title">{escape(st.session_state.rewrite_section)}: '
+        f"{len(changed)} of {len(items)} paragraphs have suggested changes</div>"
+    )
+    if st.session_state.rewrite_note:
+        st.info(st.session_state.rewrite_note)
+    if not changed:
+        st.write("The rewrite made no changes to this part.")
+        return
+
+    all_col, none_col, view_col = st.columns([0.24, 0.24, 0.52], vertical_alignment="center")
+    with all_col:
+        st.button(
+            "Use all rewrites", on_click=set_all_decisions, args=(True,), use_container_width=True
+        )
+    with none_col:
+        st.button(
+            "Keep all my text", on_click=set_all_decisions, args=(False,), use_container_width=True
+        )
+    with view_col:
+        mark_changes = st.toggle("Mark the changes (red removed, green added)", value=True)
+
+    for number, index in enumerate(changed, start=1):
+        item = items[index]
+        key = f"decision_{st.session_state.rewrite_run}_{index}"
+        with st.container(border=True):
+            head_col, choice_col = st.columns([0.45, 0.55], vertical_alignment="center")
+            with head_col:
+                st.html(f'<div class="panel-label">Paragraph {number} of {len(changed)}</div>')
+            with choice_col:
+                st.radio(
+                    f"Decision for paragraph {number}",
+                    [USE_REWRITE, KEEP_ORIGINAL],
+                    index=0 if accepted[index] else 1,
+                    key=key,
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    on_change=set_decision,
+                    args=(index, key),
+                )
+            if mark_changes:
+                st.html(
+                    f'<div class="text-panel">{diff_highlight(item.original, item.rewrite)}</div>'
+                )
+            else:
+                original_col, rewrite_col = st.columns(2)
+                with original_col:
+                    text_panel("Your text", escape(item.original))
+                with rewrite_col:
+                    text_panel("Suggested rewrite", escape(item.rewrite))
+
+    used = sum(accepted[index] for index in changed)
+    st.caption(
+        f"Using {used} of {len(changed)} rewrites. A rewrite can shift meaning: check numbers, "
+        "claims and technical terms before you use it."
+    )
+    st.button("Next: download your documents", type="primary", on_click=go_to, args=(STEPS[2],))
+
+
 def render_improve_step() -> None:
-    """Render rewrite controls and the suggestion."""
+    """Render rewrite controls and the paragraph-by-paragraph review."""
     st.html(
         '<div class="group-title">Ask for clearer wording</div>'
         '<div class="note">Choose a part of the manuscript and how far the rewrite may go. '
-        f"One request covers up to {REWRITE_MAX_CHARS:,} characters, about one page.</div>"
+        "It is rewritten paragraph by paragraph, and you decide which rewrites to use.</div>"
     )
 
+    choices = rewrite_choices()
     part_col, tone_col, audience_col = st.columns(3)
     with part_col:
-        part = st.selectbox("Which part?", list(REWRITE_PARTS))
+        part = st.selectbox("Which part?", list(choices))
     with tone_col:
         tone = st.selectbox("Tone", ["Neutral", "Formal", "Assertive"])
     with audience_col:
@@ -437,90 +609,48 @@ def render_improve_step() -> None:
     st.caption(REWRITE_AMOUNTS[amount][1])
 
     run = st.button("Suggest a rewrite", type="primary")
-    st.caption("This sends the chosen passage to OpenAI. Nothing else leaves the app.")
+    notes = ["This sends the chosen part to OpenAI. Nothing else leaves the app."]
+    if st.session_state.is_latex:
+        notes.append(
+            "The rewrite is told to leave LaTeX commands, equations and citations as written; "
+            "check that it has."
+        )
+    if len(choices[part]) > REWRITE_MAX_CHARS:
+        notes.append(
+            f"One request covers {REWRITE_MAX_CHARS:,} characters (about six pages); "
+            "a longer part is rewritten from its beginning."
+        )
+    st.caption(" ".join(notes))
 
     if run:
-        scope = REWRITE_PARTS[part]
-        temperature, instruction = REWRITE_AMOUNTS[amount]
-        source, found = extract_section(
-            st.session_state.raw_text, scope, max_chars=REWRITE_MAX_CHARS
-        )
-        try:
-            with st.spinner("Writing your suggestion..."):
-                rewrite = suggest_rewording(
-                    source,
-                    scope=scope,
-                    tone=tone,
-                    audience=REWRITE_AUDIENCES[audience],
-                    model=OPENAI_MODEL,
-                    max_chars=REWRITE_MAX_CHARS,
-                    temperature=temperature,
-                    instruction=instruction,
-                )
-        except RewriteError as exc:
-            st.error("We could not produce a rewrite just now. Please try again in a moment.")
-            if DEV_MODE:
-                st.caption(f"Developer detail: {exc}")
-        else:
-            st.session_state.suggestion = rewrite
-            st.session_state.rewrite_source = source
-            st.session_state.rewrite_note = (
-                ""
-                if found
-                else f"We could not find a heading for the {part.lower()}, so this rewrite "
-                "covers the start of the document."
-            )
-
-    suggestion = st.session_state.suggestion
-    source = st.session_state.rewrite_source
-    if not suggestion:
-        return
-
-    st.divider()
-    if st.session_state.rewrite_note:
-        st.info(st.session_state.rewrite_note)
-
-    show_changes = st.toggle("Mark the changes", value=True)
-    if show_changes:
-        text_panel(
-            "Your text with the changes marked (red removed, green added)",
-            diff_highlight(source, suggestion),
-        )
-    else:
-        original_col, rewrite_col = st.columns(2)
-        with original_col:
-            text_panel("Your text", escape(source))
-        with rewrite_col:
-            text_panel("Suggested rewrite", escape(suggestion))
-
-    st.caption(
-        "A rewrite can shift meaning. Check every change, especially numbers, claims and "
-        "technical terms, before you use it."
-    )
-    st.button("Next: download your report", type="primary", on_click=go_to, args=(STEPS[2],))
+        run_rewrite(part, choices[part], tone, audience, amount)
+    if st.session_state.rewrite_items:
+        render_rewrite_review()
 
 
 def render_export_step() -> None:
-    """Render the report downloads."""
+    """Render the report and rewrite downloads."""
     findings = st.session_state.findings
     summary = st.session_state.citation_summary
-    suggestion = st.session_state.suggestion
+    items = st.session_state.rewrite_items
+    accepted = st.session_state.rewrite_accepted
+    rewrite_text = accepted_rewrite()
     name = st.session_state.file_name
     stem = Path(name).stem.replace(" ", "_").lower() or "manuscript"
 
     st.html('<div class="group-title">Your report</div>')
     include_rewrite = False
-    if suggestion:
-        include_rewrite = st.checkbox("Include the suggested rewrite", value=True)
+    if rewrite_text:
+        include_rewrite = st.checkbox("Include the rewritten section", value=False)
     else:
-        st.caption("The report lists every finding. Ask for a rewrite first to include one.")
-    rewrite = suggestion if include_rewrite else None
+        st.caption("The report lists every finding.")
+    report_rewrite = rewrite_text if include_rewrite else None
 
     pdf_col, markdown_col = st.columns(2)
     with pdf_col:
         st.download_button(
             "Download the report (PDF)",
-            generate_report_pdf(name, findings, summary, rewrite),
+            generate_report_pdf(name, findings, summary, report_rewrite),
             file_name=f"{stem}_scholarfix_report.pdf",
             mime="application/pdf",
             type="primary",
@@ -529,33 +659,81 @@ def render_export_step() -> None:
     with markdown_col:
         st.download_button(
             "Download as Markdown",
-            generate_markdown_report(name, findings, summary, rewrite),
+            generate_markdown_report(name, findings, summary, report_rewrite),
             file_name=f"{stem}_scholarfix_report.md",
             mime="text/markdown",
             use_container_width=True,
         )
 
-    if not suggestion:
+    if not rewrite_text:
+        st.html(
+            '<div class="note">Ask for a rewrite in step 2 to download it here as a Word '
+            "document with tracked changes.</div>"
+        )
         return
 
-    st.html('<div class="group-title">Your rewrite</div>')
-    text_col, clean_col = st.columns(2)
-    with text_col:
+    section = st.session_state.rewrite_section
+    section_stem = f"{stem}_{section.replace(' ', '_').lower()}"
+    used = sum(accepted)
+    st.html(
+        f'<div class="group-title">Your rewrite: {escape(section)}</div>'
+        f'<div class="note">{used} rewritten '
+        f'{"paragraph" if used == 1 else "paragraphs"} in use. '
+        "Change your choices in step 2.</div>"
+    )
+
+    word_col, text_col = st.columns(2)
+    with word_col:
         st.download_button(
-            "Download the rewrite (text)",
-            suggestion,
-            file_name=f"{stem}_rewrite.txt",
+            "Download with tracked changes (Word)",
+            generate_tracked_changes_docx(f"{name}: {section}", items, accepted),
+            file_name=f"{section_stem}_tracked_changes.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            type="primary",
+            use_container_width=True,
+        )
+        st.caption("Accept or reject each change in Word. This is the section only, as text.")
+    with text_col:
+        extension = "tex" if st.session_state.is_latex else "txt"
+        st.download_button(
+            "Download the revised LaTeX (.tex)"
+            if st.session_state.is_latex
+            else "Download the revised text",
+            rewrite_text + "\n",
+            file_name=f"{section_stem}_revised.{extension}",
             mime="text/plain",
             use_container_width=True,
         )
-    with clean_col:
-        st.download_button(
-            "Download the rewrite (PDF)",
-            generate_clean_rewrite_pdf(rewritten_text=suggestion, title=f"Rewrite: {name}"),
-            file_name=f"{stem}_rewrite.pdf",
-            mime="application/pdf",
-            use_container_width=True,
-        )
+
+    extra_col, _ = st.columns(2)
+    with extra_col:
+        if st.session_state.is_latex:
+            original = final_text(items, [False] * len(items))
+            diff = "".join(
+                difflib.unified_diff(
+                    (original + "\n").splitlines(keepends=True),
+                    (rewrite_text + "\n").splitlines(keepends=True),
+                    fromfile=f"{section_stem}_original.tex",
+                    tofile=f"{section_stem}_revised.tex",
+                )
+            )
+            st.download_button(
+                "Download the changes as a diff",
+                diff or "No changes.\n",
+                file_name=f"{section_stem}.diff",
+                mime="text/plain",
+                use_container_width=True,
+            )
+        else:
+            st.download_button(
+                "Download the revised text (PDF)",
+                generate_clean_rewrite_pdf(
+                    rewritten_text=rewrite_text, title=f"{name}: {section}"
+                ),
+                file_name=f"{section_stem}_revised.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
 
 
 def main() -> None:

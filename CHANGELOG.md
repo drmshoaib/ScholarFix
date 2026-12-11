@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Rewrites now cover a whole section, or the whole document up to 20,000 characters per request,
+  one paragraph at a time. Sections are detected from the manuscript's headings.
+- Each rewritten paragraph can be used or declined, individually or all at once.
+- LaTeX uploads are rewritten from the source, with equations, figures and tables left untouched.
+- New Word export with the accepted rewrites as tracked changes; LaTeX users also get the revised
+  `.tex` and a unified diff.
 - Redesigned the app for customers: a landing page with a sample paper and a privacy note,
   then a three-step flow (Report, Improve, Export) in place of the tabs and sidebar.
 - Added a prioritised findings report. Citation, clarity and notation findings are ranked as

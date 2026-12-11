@@ -58,7 +58,8 @@ ScholarFix helps turn a manuscript review session into an actionable deliverable
 | Math review | Detects mathematical notation and prompts definition checks | Encourages clearer variable and equation exposition |
 | Citation review | Reconciles numeric, LaTeX, and author-year citations with the reference list | Lists citations with no reference, references never cited, and numbering gaps |
 | BibTeX matching | Checks cited keys against an optional `.bib` upload | Finds missing and duplicate keys, likely typos, and cited entries lacking fields |
-| AI rewrite | Uses configurable section, tone, level, and model settings | Produces a candidate rewrite while preserving meaning |
+| AI rewrite | Rewrites a chosen section paragraph by paragraph, with tone, reader and amount of change | Authors use or decline each paragraph |
+| Tracked changes | Exports the accepted rewrites as Word revisions; LaTeX users also get revised `.tex` and a diff | Fits how supervisors, co-authors and editors already review |
 | Difference view | Marks word-level insertions and deletions inline, or shows the texts side by side | Makes AI changes auditable for authors |
 | Reporting | Builds the findings report as PDF or Markdown | Converts review work into client-ready artifacts |
 | Authentication | Firebase token helper plus local dev bypass | Gives a path toward controlled deployment |
@@ -81,8 +82,8 @@ flowchart TD
 1. A client uploads a draft article, thesis chapter, or technical note, or opens the built-in sample paper.
 2. The Report step lists the findings, most serious first, each with the quoted passage and a suggested action.
 3. The client can add the manuscript's `.bib` file to check every cited key, and can inspect the extracted text.
-4. The Improve step takes a section, tone, reader and amount of change, and returns a rewrite with the changes marked.
-5. The Export step downloads the report as PDF or Markdown, optionally including the rewrite.
+4. The Improve step rewrites a chosen section paragraph by paragraph, with the changes marked; the client uses or declines each one.
+5. The Export step downloads the report as PDF or Markdown, and the rewrite as a Word document with tracked changes.
 
 ## Client Deliverables
 
@@ -90,8 +91,9 @@ flowchart TD
 | --- | --- | --- |
 | Report PDF | `<document>_scholarfix_report.pdf` | Client-facing findings report, optionally with the rewrite |
 | Markdown report | `<document>_scholarfix_report.md` | GitHub issues, Notion pages, writing logs, or versioned review notes |
-| Rewrite text | `<document>_rewrite.txt` | Editable rewrite draft for further author revision |
-| Rewrite PDF | `<document>_rewrite.pdf` | Portable candidate prose draft for review |
+| Tracked-changes Word file | `<document>_<section>_tracked_changes.docx` | Accept or reject each change in Word |
+| Revised text | `<document>_<section>_revised.txt` or `.tex` | Editable section with the accepted rewrites |
+| Revised PDF or diff | `<document>_<section>_revised.pdf`, or `.diff` for LaTeX | Portable draft, or a patch-style view of the changes |
 
 Generated reports are user artifacts and are ignored by default in `.gitignore`. Do not commit
 private manuscripts, uploaded PDFs, `.env`, Firebase credential JSON files, or generated client
@@ -134,12 +136,14 @@ redpen_mvp/
 |   |-- ai_suggestions.py          # OpenAI-backed rewrite helper
 |   |-- citation_checker.py        # Citation extraction and reference-list checks
 |   |-- findings.py                # Prioritised findings from all checks
+|   |-- rewrite.py                 # Paragraph-by-paragraph section rewriting
 |   `-- math_checker.py            # Math-notation prompts
 |-- parsers/
 |   |-- docx_parser.py
 |   |-- pdf_parser.py
 |   `-- tex_parser.py
 |-- reports/
+|   |-- docx_generator.py          # Word export with tracked changes
 |   |-- pdf_generator.py
 |   `-- report_generator.py
 |-- scripts/
@@ -210,7 +214,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 ## Security And Privacy
 
 - `.env` and Firebase credential JSON files are ignored.
-- The app sends the chosen passage (up to 3,000 characters) to the configured OpenAI model only when a rewrite is requested.
+- The app sends the chosen section (up to 20,000 characters per request) to the configured OpenAI model only when a rewrite is requested.
 - Deterministic checks run locally over extracted text.
 - `components/signin_component.html` contains placeholder Firebase web config values.
 - Avoid uploading confidential manuscripts unless the deployment environment, data handling process, and API usage policy are appropriate for that material.
@@ -223,11 +227,12 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - BibTeX matching checks keys and basic fields; it does not validate entries against external databases.
 - Firebase sign-in is present but should be reviewed before production deployment.
 - AI rewrites can alter nuance and must be reviewed by the author.
-- The app is not yet a tracked-change DOCX editor or journal-specific compliance checker.
+- The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
+- The app is not a journal-specific compliance checker.
 
 ## Future Extensions
 
-- DOCX comments or tracked-change style exports.
+- Tracked changes applied to the uploaded Word file itself, preserving its formatting.
 - Section-aware manuscript parsing for abstract, introduction, methods, results, and conclusion.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.

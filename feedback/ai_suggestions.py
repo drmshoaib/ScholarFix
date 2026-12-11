@@ -33,10 +33,12 @@ def suggest_rewording(
     max_chars: int = 3000,
     temperature: float = 0.5,
     instruction: str = "",
+    client=None,
 ) -> str:
     """Rewrite a manuscript excerpt while preserving technical meaning.
 
-    ``instruction`` adds one sentence on how far the rewrite may go.
+    ``instruction`` adds guidance on how far the rewrite may go. ``client`` is
+    an OpenAI client to reuse; one is created from the environment if omitted.
     Raises ``RewriteError`` if the request fails or returns no text.
     """
     trimmed = text[:max_chars]
@@ -54,7 +56,7 @@ def suggest_rewording(
     )
 
     try:
-        client = get_client()
+        client = client or get_client()
         response = client.chat.completions.create(
             model=model or OPENAI_MODEL,
             messages=[{"role": "user", "content": prompt}],

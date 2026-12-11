@@ -68,3 +68,59 @@ def section_at(text: str, offset: int) -> str | None:
         if match.group("name")[0].isupper():
             name = match.group("name").strip().capitalize()
     return name
+
+
+_NOT_PROSE_SECTIONS = {
+    "keywords", "references", "bibliography", "acknowledgements", "acknowledgments",
+}  # fmt: skip
+
+
+def list_sections(text: str) -> list[tuple[str, str]]:
+    """Sections of plain manuscript text as ``(name, body)``, in document order.
+
+    Only headings with a recognised name are found. The reference list,
+    keywords and acknowledgements are left out.
+    """
+    headings = [m for m in _HEADING_RE.finditer(text) if m.group("name")[0].isupper()]
+    sections = []
+    for index, match in enumerate(headings):
+        name = match.group("name").strip()
+        start = match.start("inline") if match.group("inline") else match.end()
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        body = text[start:end].strip()
+        if body and name.lower() not in _NOT_PROSE_SECTIONS:
+            sections.append((name.capitalize(), body))
+    return sections
+
+
+_LATEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_LATEX_ABSTRACT_RE = re.compile(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", flags=re.DOTALL)
+_LATEX_BACK_MATTER_RE = re.compile(
+    r"\\begin\{thebibliography\}|\\bibliography\s*\{|\\printbibliography|\\end\{document\}"
+)
+
+
+def latex_body(source: str) -> str:
+    """LaTeX source between ``\\begin{document}`` and the bibliography."""
+    start = source.find("\\begin{document}")
+    body = source[start + len("\\begin{document}") :] if start != -1 else source
+    back_matter = _LATEX_BACK_MATTER_RE.search(body)
+    return body[: back_matter.start()] if back_matter else body
+
+
+def latex_sections(source: str) -> list[tuple[str, str]]:
+    """Sections of LaTeX source as ``(title, body)``, with the abstract first if present."""
+    body = latex_body(source)
+    sections = []
+    abstract = _LATEX_ABSTRACT_RE.search(body)
+    if abstract and abstract.group(1).strip():
+        sections.append(("Abstract", abstract.group(1).strip()))
+
+    headings = list(_LATEX_SECTION_RE.finditer(body))
+    for index, match in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
+        text = body[match.end() : end].strip()
+        title = match.group(1).strip()
+        if text and title.lower() not in _NOT_PROSE_SECTIONS:
+            sections.append((title, text))
+    return sections
