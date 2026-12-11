@@ -9,3 +9,4 @@ python-docx
 python-dotenv
 stripe
 Authlib
+psycopg[binary]

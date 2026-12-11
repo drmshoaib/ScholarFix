@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Development mode is now off unless `REDPEN_DEV_MODE=true` is set, so a deployment with no
+  configuration requires sign-in instead of sharing one test account.
+- Added a pricing section and an example report from the sample paper to the landing page.
+- Added a privacy notice and terms of use (drafts with placeholders), footer links and an optional
+  `CONTACT_EMAIL`.
+- The ledger can use PostgreSQL through `DATABASE_URL`, for hosts whose disk is wiped on restart.
+- Fixed the account button being clipped by Streamlit's toolbar.
+
 - Added accounts with a word allowance. Checks and reports stay free without sign-in; a rewrite
   needs an account and uses one word per word rewritten. New accounts get a free allowance.
 - Added word packs sold through Stripe Checkout, credited once to the buyer's ledger.

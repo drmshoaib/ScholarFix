@@ -2,7 +2,8 @@
 
 .block-container {
   max-width: 1080px;
-  padding-top: 2.2rem;
+  /* Clears Streamlit's fixed toolbar, which is taller on Community Cloud. */
+  padding-top: 4.5rem;
   padding-bottom: 3rem;
 }
 
@@ -88,6 +89,13 @@
 
 .privacy b {
   color: #101828;
+}
+
+.example-note {
+  color: #475467;
+  font-size: 0.94rem;
+  line-height: 1.5;
+  margin-bottom: 0.8rem;
 }
 
 .doc-name {
@@ -242,4 +250,21 @@ footer {
   color: #98a2b3;
   font-size: 0.82rem;
   text-align: center;
+}
+
+.footer-links {
+  margin-top: 0.35rem;
+}
+
+.footer-links a,
+.back-link {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.back-link {
+  display: inline-block;
+  margin: 0.5rem 0 1.5rem;
+  color: #475467;
+  font-size: 0.9rem;
 }

@@ -198,7 +198,8 @@ REDPEN_DEV_MODE=true
 ```
 
 For local development, `REDPEN_DEV_MODE=true` signs you in as a test account that can add
-test words from the account menu.
+test words from the account menu. Every visitor shares that account, so never set it on a
+deployed app. It is off unless set, and a deployment with no configuration requires real sign-in.
 
 ## Accounts And Payments
 
@@ -206,7 +207,7 @@ Checks, reports and reference verification are free and need no account. A rewri
 signed-in account and uses one word of its allowance for each word rewritten; a passage that
 fails is not charged. New accounts receive `FREE_TRIAL_WORDS` (1,000 by default).
 
-To turn on real sign-in, set `REDPEN_DEV_MODE=false`, copy `.streamlit/secrets.toml.example` to
+To turn on real sign-in, leave `REDPEN_DEV_MODE` unset, copy `.streamlit/secrets.toml.example` to
 `.streamlit/secrets.toml` and fill in an OpenID Connect client (the example is for Google).
 
 To sell word packs:
@@ -220,6 +221,17 @@ To sell word packs:
 A payment is credited when the customer returns from Stripe or presses "Refresh my balance", and
 each payment is credited once. The ledger is a SQLite file at `~/.scholarfix/scholarfix.db`
 unless `SCHOLARFIX_DB_PATH` says otherwise.
+
+Set `DATABASE_URL` to a PostgreSQL URL (`postgresql://...`, as given by Neon, Supabase or a
+similar service) to keep the ledger in PostgreSQL instead. This is required on hosts whose disk
+is wiped on restart, such as Streamlit Community Cloud, where it can be set as a top-level secret.
+The tables are created on first use. The URL contains the database password, so keep it out of
+the repository.
+
+**Before launch:** the privacy notice and terms in `assets/legal/` are drafts that need legal
+review; fill in their placeholders (operator name and address, effective date, ledger retention
+period, governing law and supervisory authority, refund policy and liability cap) and set
+`CONTACT_EMAIL`.
 
 ## Reproducible Local Workflow
 
@@ -259,7 +271,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
 - Sign-in and Stripe payments are covered by tests with stand-ins; neither has been run against a live provider yet.
 - There is no Stripe webhook: a customer who pays and never returns to the app is credited at their next "Refresh my balance". There are no refunds, subscriptions or invoices in the app.
-- The SQLite ledger suits a single server. Hosts with ephemeral disks, such as Streamlit Community Cloud, need a hosted database.
+- The default SQLite ledger suits a single server with a persistent disk. Hosts with ephemeral disks, such as Streamlit Community Cloud, need `DATABASE_URL` set to a hosted PostgreSQL database.
 - Signing in reloads the page, so a manuscript uploaded before sign-in must be uploaded again.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.

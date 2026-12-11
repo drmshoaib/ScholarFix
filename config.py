@@ -29,7 +29,9 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-DEV_MODE = _env_flag("REDPEN_DEV_MODE", default=True)
+# Development mode signs every visitor in as one shared test account, so it must be asked for
+# explicitly. A deployment with no configuration requires real sign-in.
+DEV_MODE = _env_flag("REDPEN_DEV_MODE", default=False)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -42,6 +44,11 @@ def _env_int(name: str, default: int) -> int:
 
 # Accounts and billing. The ledger defaults to the home directory, outside any synced folder.
 DB_PATH = Path(os.getenv("SCHOLARFIX_DB_PATH", Path.home() / ".scholarfix" / "scholarfix.db"))
+# A postgresql:// URL moves the ledger to PostgreSQL. It holds a password: never log it.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 FREE_TRIAL_WORDS = _env_int("FREE_TRIAL_WORDS", 1000)
 STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8501").strip()
+
+# Address customers can write to, shown in the footer and legal pages when set.
+CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()

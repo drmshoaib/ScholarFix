@@ -6,12 +6,16 @@ Stripe is replaced by stand-ins throughout, so no test touches the network.
 from __future__ import annotations
 
 import json
+import os
+import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from accounts.store import AccountStore, InsufficientBalance
+from accounts.store import AccountStore, InsufficientBalance, open_store
 from billing.plans import Plan, load_plans
 from billing.service import settle_checkouts, start_checkout
 from billing.stripe_gateway import (
@@ -28,9 +32,36 @@ PLAN = Plan(id="pack_small", label="10,000 words", words=10_000, stripe_price_id
 PLANS = {PLAN.id: PLAN}
 
 
+# The PostgreSQL case runs only against a disposable database named by TEST_DATABASE_URL;
+# its ledger tables are emptied before each test.
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "").strip()
+
+
+@pytest.fixture(
+    params=[
+        "sqlite",
+        pytest.param(
+            "postgresql",
+            marks=pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL not set"),
+        ),
+    ]
+)
+def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
+    """Opens the same ledger afresh on each call, on each backend."""
+    if request.param == "sqlite":
+        return lambda: open_store(None, tmp_path / "nested" / "ledger.db")
+
+    import psycopg
+
+    open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as connection:
+        connection.execute("TRUNCATE ledger, pending_checkouts")
+    return lambda: open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
+
+
 @pytest.fixture
-def store(tmp_path: Path) -> AccountStore:
-    return AccountStore(tmp_path / "nested" / "ledger.db")
+def store(store_factory: Callable[[], AccountStore]) -> AccountStore:
+    return store_factory()
 
 
 class FakeGateway:
@@ -88,11 +119,81 @@ def test_history_is_newest_first(store: AccountStore) -> None:
     ]
 
 
-def test_ledger_persists_between_store_instances(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.db"
-    AccountStore(path).add_words("ada@example.com", 42, "Top-up")
+def test_ledger_persists_between_store_instances(
+    store_factory: Callable[[], AccountStore],
+) -> None:
+    store_factory().add_words("ada@example.com", 42, "Top-up")
 
-    assert AccountStore(path).balance("ada@example.com") == 42
+    assert store_factory().balance("ada@example.com") == 42
+
+
+def test_concurrent_charges_never_overdraw(store_factory: Callable[[], AccountStore]) -> None:
+    store_factory().add_words("ada@example.com", 100, "Top-up")
+    results: list[int | str] = []
+    start = threading.Barrier(8)
+
+    def charge() -> None:
+        session = store_factory()  # each thread acts as a separate app session
+        start.wait()
+        try:
+            results.append(session.charge("ada@example.com", 30, "Rewrite"))
+        except InsufficientBalance:
+            results.append("refused")
+
+    threads = [threading.Thread(target=charge) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(r for r in results if r != "refused") == [10, 40, 70]
+    assert results.count("refused") == 5
+    assert store_factory().balance("ada@example.com") == 10
+
+
+def test_concurrent_credits_with_one_ref_apply_once(
+    store_factory: Callable[[], AccountStore],
+) -> None:
+    store_factory()
+    results: list[bool] = []
+    start = threading.Barrier(6)
+
+    def credit() -> None:
+        session = store_factory()
+        start.wait()
+        results.append(session.add_words("ada@example.com", 500, "Purchase", ref="stripe:cs_x"))
+
+    threads = [threading.Thread(target=credit) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results.count(True) == 1
+    assert store_factory().balance("ada@example.com") == 500
+
+
+def test_open_store_defaults_to_sqlite(tmp_path: Path) -> None:
+    for blank in (None, "", "   "):
+        store = open_store(blank, tmp_path / "ledger.db")
+        assert isinstance(store, AccountStore)
+        assert store.backend == "sqlite"
+    assert (tmp_path / "ledger.db").exists()
+
+
+def test_open_store_refuses_other_databases_without_revealing_the_url(tmp_path: Path) -> None:
+    for url in ("mysql://user:s3cret@db.example/ledger", "sqlite:///s3cret.db", "s3cret"):
+        with pytest.raises(ValueError, match="postgresql://") as raised:
+            open_store(url, tmp_path / "ledger.db")
+        assert "s3cret" not in str(raised.value)
+
+
+def test_open_store_explains_missing_psycopg(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setitem(sys.modules, "psycopg", None)  # makes "import psycopg" fail
+
+    with pytest.raises(RuntimeError, match="psycopg") as raised:
+        open_store("postgresql://user:s3cret@db.example/ledger", tmp_path / "ledger.db")
+    assert "s3cret" not in str(raised.value)
 
 
 def test_load_plans_skips_bad_entries_and_flags_placeholders(tmp_path: Path) -> None:

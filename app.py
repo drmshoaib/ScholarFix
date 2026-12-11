@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
 import streamlit as st
 
-from accounts.store import AccountStore
+from accounts.store import AccountStore, open_store
 from billing.plans import load_plans
 from billing.service import settle_checkouts, start_checkout
 from billing.stripe_gateway import BillingError, StripeGateway
@@ -18,6 +19,8 @@ from config import (
     APP_BASE_URL,
     APP_NAME,
     ASSETS_DIR,
+    CONTACT_EMAIL,
+    DATABASE_URL,
     DB_PATH,
     DEV_MODE,
     FREE_TRIAL_WORDS,
@@ -70,6 +73,13 @@ SAMPLE_NAME = "Sample paper"
 JOURNAL_PROFILES_PATH = ASSETS_DIR / "journal_profiles.json"
 BILLING_PLANS_PATH = ASSETS_DIR / "billing_plans.json"
 DEV_EMAIL = "dev@localhost"
+LEGAL_DIR = ASSETS_DIR / "legal"
+# Query-parameter value -> (title, Markdown file).
+LEGAL_PAGES = {
+    "privacy": ("Privacy notice", "privacy.md"),
+    "terms": ("Terms of use", "terms.md"),
+}
+CONTACT_MARKER = "{{CONTACT}}"
 
 STEPS = ["1 · Report", "2 · Improve", "3 · Export"]
 
@@ -253,11 +263,42 @@ def text_panel(label: str, body_html: str) -> None:
 
 
 def render_footer() -> None:
-    """Render the footer."""
+    """Render the footer with links to the legal pages and, when set, the contact address."""
+    # The legal pages open in a new tab, so the manuscript in this session is kept.
+    links = [
+        f'<a href="?page={page}" target="_blank">{escape(title)}</a>'
+        for page, (title, _) in LEGAL_PAGES.items()
+    ]
+    if CONTACT_EMAIL:
+        address = escape(CONTACT_EMAIL)
+        links.append(f'<a href="mailto:{address}">{address}</a>')
     st.html(
         f"<footer>&copy; {datetime.now().year} {escape(APP_NAME)} &middot; "
-        "Automated checks support your own review; they do not replace it.</footer>"
+        "Automated checks support your own review; they do not replace it."
+        f'<div class="footer-links">{" &middot; ".join(links)}</div></footer>'
     )
+
+
+# ---------------------------------------------------------------------------
+# Legal pages
+# ---------------------------------------------------------------------------
+
+
+def legal_page_text(page: str) -> str:
+    """Markdown of a legal page, without its editor notes and with the contact line filled in."""
+    text = (LEGAL_DIR / LEGAL_PAGES[page][1]).read_text(encoding="utf-8")
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    contact = f"You can contact us at {CONTACT_EMAIL}." if CONTACT_EMAIL else ""
+    return text.replace(CONTACT_MARKER, contact).strip()
+
+
+def render_legal_page(page: str) -> None:
+    """Render the privacy notice or the terms of use."""
+    st.html(
+        f'<div class="brand">{escape(APP_NAME)}</div>'
+        '<a class="back-link" href="./">&larr; Back to ScholarFix</a>'
+    )
+    st.markdown(legal_page_text(page))
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +309,7 @@ def render_footer() -> None:
 @st.cache_resource
 def account_store() -> AccountStore:
     """The word-allowance ledger, shared by all sessions."""
-    return AccountStore(DB_PATH)
+    return open_store(DATABASE_URL, DB_PATH)
 
 
 @st.cache_resource
@@ -429,6 +470,114 @@ def render_account() -> None:
 # Landing page
 # ---------------------------------------------------------------------------
 
+EXAMPLE_FINDINGS = 3
+
+
+@st.cache_data(show_spinner=False)
+def sample_report() -> list | None:
+    """Findings for the bundled sample paper, or ``None`` if it cannot be checked."""
+    try:
+        raw_text, check_text = extract_document(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes())
+    except Exception:
+        LOGGER.exception("Could not check the sample paper")
+        return None
+    report = analyse_citations(check_text, "")
+    return build_findings(raw_text.strip(), report, check_math_definitions(check_text))
+
+
+def example_findings(findings: list, limit: int = EXAMPLE_FINDINGS) -> list:
+    """Pick a few findings to show: one per severity, preferring those with quoted text."""
+    chosen = []
+    for severity in SEVERITIES:
+        group = [finding for finding in findings if finding.severity == severity]
+        if group:
+            chosen.append(next((finding for finding in group if finding.quotes), group[0]))
+    for finding in findings:
+        if len(chosen) >= limit:
+            break
+        if finding not in chosen:
+            chosen.append(finding)
+    return sorted(chosen[:limit], key=lambda finding: SEVERITIES.index(finding.severity))
+
+
+def pack_lines(plans, price_of) -> list[str]:
+    """One line per word pack that has a Stripe price, with its price when known."""
+    lines = []
+    for plan in plans:
+        if not plan.configured:
+            continue
+        price = price_of(plan.stripe_price_id)
+        lines.append(
+            f"{plan.words:,} words for {price}"
+            if price
+            else f"{plan.words:,} words (price shown at checkout)"
+        )
+    return lines
+
+
+def render_example_report() -> None:
+    """Show part of the report for the sample paper."""
+    findings = sample_report()
+    if not findings:
+        return
+    shown = example_findings(findings)
+    counts = count_by_severity(findings)
+
+    st.html('<div class="section-title">An example report</div>')
+    st.html(
+        '<div class="example-note">This is part of the report for our sample paper, a short '
+        "LaTeX article on estuary mixing written with deliberate mistakes. The full report "
+        f"lists {len(findings)} findings; {len(shown)} are shown here. To see all of it, "
+        "use the sample paper button above.</div>"
+    )
+    for column, severity in zip(st.columns(3), SEVERITIES, strict=True):
+        with column:
+            st.html(
+                f'<div class="metric-card metric-{severity}">'
+                f'<div class="metric-label">{escape(SEVERITY_LABELS[severity])}</div>'
+                f'<div class="metric-value">{counts[severity]}</div></div>'
+            )
+    for finding in shown:
+        render_finding(finding)
+
+
+def render_pricing() -> None:
+    """Say what is free and what a rewrite costs."""
+    st.html('<div class="section-title">Pricing</div>')
+    cards = [
+        (
+            "Free, with no account",
+            [
+                "The checks, the report, reference verification, journal checks and export "
+                "are free and need no account."
+            ],
+        ),
+        (
+            "Rewrites",
+            [
+                "A rewrite needs an account. Each word rewritten uses one word of your "
+                f"allowance. New accounts get {FREE_TRIAL_WORDS:,} words free. More words come "
+                "as one-off word packs; there is no subscription."
+            ],
+        ),
+    ]
+    # List packs only when they can be bought, as the account menu does.
+    packs = (
+        pack_lines(load_plans(BILLING_PLANS_PATH).values(), plan_price)
+        if billing_gateway()
+        else []
+    )
+    if packs:
+        cards.append(("Word packs", packs))
+
+    for column, (title, lines) in zip(st.columns(len(cards), gap="medium"), cards, strict=True):
+        body = "<br>".join(escape(line) for line in lines)
+        with column:
+            st.html(
+                f'<div class="card"><div class="card-title">{escape(title)}</div>'
+                f'<div class="card-text">{body}</div></div>'
+            )
+
 
 def render_landing() -> None:
     """Explain the product and take the first upload."""
@@ -496,6 +645,8 @@ def render_landing() -> None:
                 f'<div class="card-text">{escape(text)}</div></div>'
             )
 
+    render_example_report()
+
     st.html('<div class="section-title">How it works</div>')
     steps = [
         ("Upload", "Add your manuscript. The checks start straight away."),
@@ -511,6 +662,8 @@ def render_landing() -> None:
                 f'<div class="card-title">{escape(title)}</div>'
                 f'<div class="card-text">{escape(text)}</div></div>'
             )
+
+    render_pricing()
 
     st.html(
         '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
@@ -1104,6 +1257,11 @@ def render_export_step() -> None:
 def main() -> None:
     """Run the Streamlit application."""
     apply_css()
+    page = st.query_params.get("page")
+    if page in LEGAL_PAGES:
+        render_legal_page(page)
+        return
+
     init_session_state()
     sync_account()
 
