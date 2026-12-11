@@ -5,4 +5,5 @@ openai
 reportlab
 python-docx
 python-dotenv
-firebase-admin
+stripe
+Authlib

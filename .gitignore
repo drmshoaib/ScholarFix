@@ -23,6 +23,7 @@ dist/
 !.env.example
 .streamlit/secrets.toml
 firebase_key.json
+*.db
 serviceAccountKey.json
 
 # OS/editor files

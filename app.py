@@ -10,7 +10,20 @@ from pathlib import Path
 
 import streamlit as st
 
-from config import APP_NAME, ASSETS_DIR, DEV_MODE, OPENAI_MODEL
+from accounts.store import AccountStore
+from billing.plans import load_plans
+from billing.service import settle_checkouts, start_checkout
+from billing.stripe_gateway import BillingError, StripeGateway
+from config import (
+    APP_BASE_URL,
+    APP_NAME,
+    ASSETS_DIR,
+    DB_PATH,
+    DEV_MODE,
+    FREE_TRIAL_WORDS,
+    OPENAI_MODEL,
+    STRIPE_SECRET_KEY,
+)
 from feedback.ai_suggestions import RewriteError
 from feedback.citation_checker import analyse_citations, split_reference_list
 from feedback.findings import SEVERITIES, SEVERITY_LABELS, build_findings, count_by_severity
@@ -55,6 +68,8 @@ KEEP_ORIGINAL = "Keep my text"
 SAMPLE_PATH = ASSETS_DIR / "sample_manuscript.tex"
 SAMPLE_NAME = "Sample paper"
 JOURNAL_PROFILES_PATH = ASSETS_DIR / "journal_profiles.json"
+BILLING_PLANS_PATH = ASSETS_DIR / "billing_plans.json"
+DEV_EMAIL = "dev@localhost"
 
 STEPS = ["1 · Report", "2 · Improve", "3 · Export"]
 
@@ -81,7 +96,6 @@ st.set_page_config(page_title=APP_NAME, layout="wide", initial_sidebar_state="co
 def init_session_state() -> None:
     """Initialise Streamlit session state keys."""
     defaults = {
-        "user": None,
         "file_name": None,
         "raw_text": "",
         "check_text": "",
@@ -246,38 +260,169 @@ def render_footer() -> None:
     )
 
 
-def ensure_authenticated() -> None:
-    """Gate the app behind Firebase unless local development mode is enabled."""
+# ---------------------------------------------------------------------------
+# Accounts and billing
+# ---------------------------------------------------------------------------
+
+
+@st.cache_resource
+def account_store() -> AccountStore:
+    """The word-allowance ledger, shared by all sessions."""
+    return AccountStore(DB_PATH)
+
+
+@st.cache_resource
+def billing_gateway() -> StripeGateway | None:
+    """The Stripe gateway, or ``None`` when payments are not configured."""
+    if not STRIPE_SECRET_KEY:
+        return None
+    try:
+        return StripeGateway(STRIPE_SECRET_KEY)
+    except BillingError:
+        LOGGER.exception("Stripe is configured but unavailable")
+        return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def plan_price(price_id: str) -> str:
+    """Price of a plan as Stripe holds it, or an empty string if it cannot be read."""
+    gateway = billing_gateway()
+    try:
+        return gateway.price_label(price_id) if gateway else ""
+    except BillingError:
+        return ""
+
+
+def current_email() -> str | None:
+    """Email of the signed-in account, or ``None`` for a visitor."""
     if DEV_MODE:
-        st.session_state.user = {"email": None}
+        return DEV_EMAIL
+    try:
+        if st.user.is_logged_in:
+            return st.user.get("email") or None
+    except Exception:
+        return None
+    return None
+
+
+def start_sign_in() -> None:
+    """Send the visitor to the sign-in provider."""
+    try:
+        st.login()
+    except Exception:
+        LOGGER.exception("Sign-in is not configured")
+        st.error("Sign-in is not available yet. Please try again later.")
+
+
+def sync_account() -> None:
+    """Grant the free trial once and credit any payment the visitor is returning from."""
+    email = current_email()
+    store = account_store()
+    if email:
+        store.ensure_trial(email, FREE_TRIAL_WORDS)
+
+    outcome = st.query_params.get("checkout")
+    if not outcome:
+        return
+    if outcome == "success":
+        gateway = billing_gateway()
+        added = (
+            settle_checkouts(
+                store,
+                gateway,
+                load_plans(BILLING_PLANS_PATH),
+                email=email,
+                session_id=st.query_params.get("session_id"),
+            )
+            if gateway
+            else 0
+        )
+        st.success(
+            f"Payment received: {added:,} words added to your account. If you have a "
+            "manuscript open in another tab, go back to it and press Refresh my balance."
+            if added
+            else "Thank you. Your payment has been recorded."
+        )
+    elif outcome == "cancelled":
+        st.info("The payment was cancelled. You have not been charged.")
+    st.query_params.clear()
+
+
+def refresh_balance() -> None:
+    """Credit any payments completed in another tab (button callback)."""
+    email = current_email()
+    gateway = billing_gateway()
+    if email and gateway:
+        settle_checkouts(account_store(), gateway, load_plans(BILLING_PLANS_PATH), email=email)
+
+
+def add_test_words() -> None:
+    """Credit words without payment. Offered in development mode only."""
+    if DEV_MODE:
+        account_store().add_words(DEV_EMAIL, 5000, "Test words (development)")
+
+
+def render_buy_options(email: str) -> None:
+    """Offer the word packs that have a Stripe price."""
+    gateway = billing_gateway()
+    plans = [plan for plan in load_plans(BILLING_PLANS_PATH).values() if plan.configured]
+    if not gateway or not plans:
+        st.caption("Buying more words is not available yet.")
         return
 
-    from auth import verify_firebase_token
-    from signin_component import google_login_component
+    st.markdown("**Buy more words**")
+    for plan in plans:
+        price = plan_price(plan.stripe_price_id)
+        label = f"{plan.label} for {price}" if price else plan.label
+        if st.button(label, key=f"buy_{plan.id}", use_container_width=True):
+            try:
+                st.session_state.checkout_url = start_checkout(
+                    account_store(), gateway, plan, email, APP_BASE_URL
+                )
+            except BillingError:
+                LOGGER.exception("Could not start checkout")
+                st.error("We could not start the payment. Please try again in a moment.")
+    if st.session_state.get("checkout_url"):
+        st.link_button(
+            "Continue to secure payment",
+            st.session_state.checkout_url,
+            type="primary",
+            use_container_width=True,
+        )
+        st.caption(
+            "Payment opens in a new tab and is handled by Stripe; this app never sees your "
+            "card. Afterwards, come back here and press Refresh my balance."
+        )
+    st.button("Refresh my balance", on_click=refresh_balance, use_container_width=True)
 
-    if st.session_state.user:
+
+def render_account() -> None:
+    """Render the sign-in button, or the account menu with the word balance."""
+    email = current_email()
+    if not email:
+        if st.button("Sign in", use_container_width=True):
+            start_sign_in()
         return
 
-    st.html(f'<div class="brand">{escape(APP_NAME)}</div>')
-    st.html('<div class="hero-title">Sign in to continue</div>')
+    store = account_store()
+    with st.popover(f"{store.balance(email):,} words left", use_container_width=True):
+        st.caption(f"Signed in as {email}")
+        st.write(
+            "Checks and reports are free. A rewrite uses one word of your allowance for "
+            "each word rewritten."
+        )
+        render_buy_options(email)
+        if DEV_MODE:
+            st.button("Add 5,000 test words", on_click=add_test_words, use_container_width=True)
 
-    google_login_component()
-    token = st.text_input(
-        "Firebase token",
-        type="password",
-        key="firebase-token",
-        label_visibility="collapsed",
-    )
+        history = store.history(email, limit=8)
+        if history:
+            st.markdown("**Recent activity**")
+            for entry in history:
+                st.text(f"{entry.created_at[:10]}  {entry.delta:+,}  {entry.reason}")
+        if not DEV_MODE:
+            st.button("Sign out", on_click=st.logout, use_container_width=True)
 
-    if token:
-        user_info = verify_firebase_token(token)
-        if user_info:
-            st.session_state.user = user_info
-            st.rerun()
-        else:
-            st.error("That sign-in did not work or has expired. Please try again.")
-
-    st.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +432,11 @@ def ensure_authenticated() -> None:
 
 def render_landing() -> None:
     """Explain the product and take the first upload."""
-    st.html(f'<div class="brand">{escape(APP_NAME)}</div>')
+    brand_col, account_col = st.columns([0.78, 0.22], vertical_alignment="center")
+    with brand_col:
+        st.html(f'<div class="brand">{escape(APP_NAME)}</div>')
+    with account_col:
+        render_account()
 
     pitch, upload = st.columns([0.56, 0.44], gap="large")
     with pitch:
@@ -305,7 +454,10 @@ def render_landing() -> None:
                 type=["pdf", "docx", "tex"],
                 help="PDF, Word (.docx) or LaTeX (.tex), up to 25 MB.",
             )
-            st.caption("PDF, Word or LaTeX. Nothing is saved; see the privacy note below.")
+            st.caption(
+                "PDF, Word or LaTeX. The checks are free and need no account. "
+                "Nothing is saved; see the privacy note below."
+            )
             try_sample = st.button(
                 "Or try it with a sample paper",
                 use_container_width=True,
@@ -333,7 +485,8 @@ def render_landing() -> None:
         (
             "Clearer wording on request",
             "Choose a section and how much to change. Every change is marked, you decide "
-            "paragraph by paragraph, and you download the result with tracked changes.",
+            "paragraph by paragraph, and you download the result with tracked changes. "
+            f"New accounts start with {FREE_TRIAL_WORDS:,} free words.",
         ),
     ]
     for column, (title, text) in zip(st.columns(3, gap="medium"), cards, strict=True):
@@ -378,7 +531,9 @@ def render_landing() -> None:
 def render_workspace_header() -> str:
     """Render the document bar and step navigation; return the current step."""
     metrics = readability_metrics(st.session_state.raw_text)
-    name_col, action_col = st.columns([0.72, 0.28], vertical_alignment="bottom")
+    name_col, action_col, account_col = st.columns(
+        [0.52, 0.26, 0.22], vertical_alignment="bottom"
+    )
     with name_col:
         st.html(
             f'<div class="brand">{escape(APP_NAME)}</div>'
@@ -389,6 +544,8 @@ def render_workspace_header() -> str:
         )
     with action_col:
         st.button("Check another document", on_click=reset_document, use_container_width=True)
+    with account_col:
+        render_account()
 
     if st.session_state.get("step_choice") is None:
         st.session_state.step_choice = st.session_state.last_step
@@ -653,6 +810,17 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
     passages, was_cut = limit_passages(passages, REWRITE_MAX_CHARS)
     temperature, instruction = REWRITE_AMOUNTS[amount]
 
+    email = current_email()
+    store = account_store()
+    needed = sum(len(text.split()) for text, rewritable in passages if rewritable)
+    balance = store.balance(email)
+    if needed > balance:
+        st.warning(
+            f"This part is about {needed:,} words and you have {balance:,} left. "
+            "Choose a shorter part, or add words from the menu at the top right."
+        )
+        return
+
     progress = st.progress(0.0, text="Rewriting...")
     try:
         items = rewrite_passages(
@@ -692,6 +860,16 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             f"{failed} {'paragraph' if failed == 1 else 'paragraphs'} could not be rewritten "
             "and were left as written."
         )
+    # Charge for the passages that were rewritten; a failed passage costs nothing.
+    used = sum(
+        len(text.split())
+        for item, (text, rewritable) in zip(items, passages, strict=True)
+        if rewritable and not item.error
+    )
+    remaining = store.charge(
+        email, min(used, store.balance(email)), f"Rewrite: {label.split(' (')[0]}"
+    )
+    notes.append(f"{used:,} words used; {remaining:,} left.")
     st.session_state.rewrite_items = items
     st.session_state.rewrite_accepted = [item.changed for item in items]
     st.session_state.rewrite_section = label.split(" (")[0]
@@ -772,6 +950,15 @@ def render_improve_step() -> None:
         '<div class="note">Choose a part of the manuscript and how far the rewrite may go. '
         "It is rewritten paragraph by paragraph, and you decide which rewrites to use.</div>"
     )
+
+    if not current_email():
+        st.info(
+            f"Sign in to ask for a rewrite. New accounts start with {FREE_TRIAL_WORDS:,} free "
+            "words. Signing in reloads the page, so you will need to upload your manuscript again."
+        )
+        if st.button("Sign in to continue", type="primary"):
+            start_sign_in()
+        return
 
     choices = rewrite_choices()
     part_col, tone_col, audience_col = st.columns(3)
@@ -918,7 +1105,7 @@ def main() -> None:
     """Run the Streamlit application."""
     apply_css()
     init_session_state()
-    ensure_authenticated()
+    sync_account()
 
     if not st.session_state.raw_text:
         render_landing()

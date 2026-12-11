@@ -64,7 +64,9 @@ ScholarFix helps turn a manuscript review session into an actionable deliverable
 | Tracked changes | Exports the accepted rewrites as Word revisions; LaTeX users also get revised `.tex` and a diff | Fits how supervisors, co-authors and editors already review |
 | Difference view | Marks word-level insertions and deletions inline, or shows the texts side by side | Makes AI changes auditable for authors |
 | Reporting | Builds the findings report as PDF or Markdown | Converts review work into client-ready artifacts |
-| Authentication | Firebase token helper plus local dev bypass | Gives a path toward controlled deployment |
+| Accounts | Sign-in through an OpenID Connect provider such as Google; checks and reports need no account | Authors try the product before signing up |
+| Word allowance | Each account has a ledger of words; a rewrite uses one word per word rewritten, and new accounts get a free allowance | Pay-per-use without a subscription |
+| Payments | Word packs sold through Stripe Checkout; card details never reach the app | A path to charging for rewrites |
 
 ## Workflow
 
@@ -98,7 +100,7 @@ flowchart TD
 | Revised PDF or diff | `<document>_<section>_revised.pdf`, or `.diff` for LaTeX | Portable draft, or a patch-style view of the changes |
 
 Generated reports are user artifacts and are ignored by default in `.gitignore`. Do not commit
-private manuscripts, uploaded PDFs, `.env`, Firebase credential JSON files, or generated client
+private manuscripts, uploaded PDFs, `.env`, `.streamlit/secrets.toml`, or generated client
 deliverables.
 
 ## Trust Boundary
@@ -121,17 +123,19 @@ The app uses a `src`-style support structure around a canonical Streamlit entry 
 ```text
 redpen_mvp/
 |-- app.py                         # Canonical Streamlit app
-|-- auth.py                        # Firebase token verification helper
 |-- config.py                      # Central environment and path config
-|-- signin_component.py            # Firebase sign-in HTML wrapper
 |-- assets/
 |   |-- logo.png
 |   |-- style.css
 |   |-- readme_client_journey.svg
 |   |-- readme_review_surface.svg
 |   `-- readme_export_pack.svg
-|-- components/
-|   `-- signin_component.html
+|-- accounts/
+|   `-- store.py                   # Word-allowance ledger (SQLite)
+|-- billing/
+|   |-- plans.py                   # Word packs, read from assets/billing_plans.json
+|   |-- service.py                 # Start a checkout; credit paid checkouts once
+|   `-- stripe_gateway.py          # The Stripe Checkout calls
 |-- bibtex/
 |   `-- bib_matcher.py             # BibTeX parsing and key reconciliation
 |-- feedback/
@@ -172,7 +176,8 @@ redpen_mvp/
 | Rewrite | OpenAI chat completion helper with model configured through environment |
 | Reporting | Markdown and ReportLab PDF generation from the findings list |
 | Diff view | Word-level HTML diff with escaped content for safer rendering |
-| Config | `.env` support with local development bypass for Firebase |
+| Accounts and billing | SQLite ledger with once-only credits, metered rewrites and Stripe Checkout behind a gateway that tests replace |
+| Config | `.env` support with a local development account |
 | Testing | Pytest coverage for metrics, feedback checks, reports, config, parsers, and PDF smoke paths |
 
 ## Quick Start
@@ -192,8 +197,29 @@ OPENAI_API_KEY=your_key_here
 REDPEN_DEV_MODE=true
 ```
 
-For local development, `REDPEN_DEV_MODE=true` bypasses Firebase sign-in. Set
-`REDPEN_DEV_MODE=false` only when Firebase Admin credentials are configured.
+For local development, `REDPEN_DEV_MODE=true` signs you in as a test account that can add
+test words from the account menu.
+
+## Accounts And Payments
+
+Checks, reports and reference verification are free and need no account. A rewrite needs a
+signed-in account and uses one word of its allowance for each word rewritten; a passage that
+fails is not charged. New accounts receive `FREE_TRIAL_WORDS` (1,000 by default).
+
+To turn on real sign-in, set `REDPEN_DEV_MODE=false`, copy `.streamlit/secrets.toml.example` to
+`.streamlit/secrets.toml` and fill in an OpenID Connect client (the example is for Google).
+
+To sell word packs:
+
+1. In Stripe, create a Product with a one-off Price for each pack.
+2. Put each Price ID in `assets/billing_plans.json`. The price shown to customers is read from
+   Stripe, so the file holds only the number of words each pack adds.
+3. Set `STRIPE_SECRET_KEY` (a test key, `sk_test_...`, until you are ready to charge) and
+   `APP_BASE_URL` in `.env`.
+
+A payment is credited when the customer returns from Stripe or presses "Refresh my balance", and
+each payment is credited once. The ledger is a SQLite file at `~/.scholarfix/scholarfix.db`
+unless `SCHOLARFIX_DB_PATH` says otherwise.
 
 ## Reproducible Local Workflow
 
@@ -217,13 +243,13 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 
 ## Security And Privacy
 
-- `.env` and Firebase credential JSON files are ignored.
+- `.env` and `.streamlit/secrets.toml` are ignored.
+- The account ledger stores email addresses and word counts; it holds no manuscript text and no card details.
 - The app sends the chosen section (up to 20,000 characters per request) to the configured OpenAI model only when a rewrite is requested.
 - Deterministic checks run locally over extracted text.
 - Reference verification is opt-in and sends the reference list, not the manuscript text, to Crossref.
-- `components/signin_component.html` contains placeholder Firebase web config values.
 - Avoid uploading confidential manuscripts unless the deployment environment, data handling process, and API usage policy are appropriate for that material.
-- For production deployment, use Streamlit secrets or equivalent secret management, not local JSON credentials.
+- For production deployment, use Streamlit secrets or equivalent secret management.
 
 ## Current Limitations
 
@@ -231,7 +257,10 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - PDF extraction quality depends on the source PDF structure.
 - Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
-- Firebase sign-in is present but should be reviewed before production deployment.
+- Sign-in and Stripe payments are covered by tests with stand-ins; neither has been run against a live provider yet.
+- There is no Stripe webhook: a customer who pays and never returns to the app is credited at their next "Refresh my balance". There are no refunds, subscriptions or invoices in the app.
+- The SQLite ledger suits a single server. Hosts with ephemeral disks, such as Streamlit Community Cloud, need a hosted database.
+- Signing in reloads the page, so a manuscript uploaded before sign-in must be uploaded again.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
 - The app is not a journal-specific compliance checker.
@@ -243,7 +272,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Named-journal profiles maintained from published author guidelines.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.
-- Deployment hardening with Streamlit secrets and Firebase domain restrictions.
+- A Stripe webhook, monthly plans, and a hosted database for the ledger.
 - Screenshot gallery from a stabilized hosted deployment.
 - Client workspace model for storing review history and export packs.
 

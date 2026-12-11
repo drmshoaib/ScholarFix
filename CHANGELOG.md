@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added accounts with a word allowance. Checks and reports stay free without sign-in; a rewrite
+  needs an account and uses one word per word rewritten. New accounts get a free allowance.
+- Added word packs sold through Stripe Checkout, credited once to the buyer's ledger.
+- Replaced the Firebase sign-in, which never worked outside development mode, with Streamlit's
+  built-in OpenID Connect sign-in. The Firebase files are in `archive/`.
 - Added online reference verification. On request, each reference is looked up in Crossref by DOI
   or by a bibliographic search, and the report flags DOIs that do not exist, references that
   disagree with the published record (title, year, first author) and references not found.
