@@ -277,7 +277,8 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
         return fail("too_large")
 
     problem: tuple[str, int] | None = None
-    with st.status(f"Reading {label or name}", expanded=True) as status:
+    holder = st.empty()
+    with holder.status(f"Reading {label or name}", expanded=True) as status:
         st.write("Extracting the text...")
         try:
             raw_text, check_text = extract_document(name, data)
@@ -322,7 +323,10 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
             refresh_findings()
             status.update(label="Report ready", state="complete", expanded=False)
 
-    return fail(*problem) if problem else True
+    if problem:
+        holder.empty()  # the message below says more than a collapsed error status would
+        return fail(*problem)
+    return True
 
 
 def reset_document() -> None:
@@ -676,7 +680,7 @@ def render_nav(active: str | None = None) -> None:
     """Brand, the information tabs and the account control, for pages with no document."""
     links = "".join(
         f'<a href="?page={page}" target="_self"'
-        f'{" class=active" if page == active else ""}>{escape(label)}</a>'
+        f'{" class=active aria-current=page" if page == active else ""}>{escape(label)}</a>'
         for page, label in INFO_PAGES.items()
     )
     with st.container(key="topbar"):
@@ -685,7 +689,7 @@ def render_nav(active: str | None = None) -> None:
             st.html(
                 '<div class="nav">'
                 f'<a class="nav-home" href="./" target="_self">{brand_html()}</a>'
-                f'<nav class="nav-links">{links}</nav></div>'
+                f'<nav class="nav-links" aria-label="Main">{links}</nav></div>'
             )
         with account:
             render_account()
@@ -1132,11 +1136,11 @@ def render_finding_feedback(finding, widget_key: str) -> None:
     choice = st.session_state.get("finding_feedback", {}).get(finding_key(finding))
     with st.container(key=f"fb_{widget_key}"):
         if choice is None:
-            prompt, useful_col, wrong_col = st.columns(
-                [0.46, 0.24, 0.3], vertical_alignment="center"
+            prompt, useful_col, wrong_col, _ = st.columns(
+                [0.3, 0.17, 0.2, 0.33], vertical_alignment="center"
             )
             with prompt:
-                st.html('<div class="fb-prompt">Was this finding useful?</div>')
+                st.html('<div class="fb-prompt">Was this useful?</div>')
             with useful_col:
                 st.button(
                     "Useful",
@@ -1159,7 +1163,7 @@ def render_finding_feedback(finding, widget_key: str) -> None:
                 )
             return
         text = "Thanks, noted as useful." if choice else "Thanks, noted as not right."
-        note, undo = st.columns([0.62, 0.38], vertical_alignment="center")
+        note, undo, _ = st.columns([0.35, 0.17, 0.48], vertical_alignment="center")
         with note:
             st.html(f'<div class="fb-prompt">{text}</div>')
         with undo:
@@ -1450,21 +1454,20 @@ def checks_overview(state, metrics: dict) -> list[tuple[str, str, bool]]:
                 "Your BibTeX file",
                 f"Every cited key was checked against {state.bib_name}."
                 if state.bib_name
-                else "Not run. Add the .bib file under More checks to match each cited key.",
+                else "Add the .bib file under More checks to match each cited key.",
                 bool(state.bib_name),
             )
         )
     results = state.reference_results
     if results:
         confirmed = sum(result.status == REFERENCE_CONFIRMED for result in results)
-        rows.append(
-            ("References online", f"{confirmed} of {len(results)} found in Crossref.", True)
-        )
+        found = f"{confirmed} of {len(results)} references confirmed against Crossref."
+        rows.append(("References online", found, True))
     else:
         rows.append(
             (
                 "References online",
-                "Not run. This looks each reference up in Crossref, and only if you ask.",
+                "Looks each reference up in Crossref. It runs only if you ask.",
                 False,
             )
         )
@@ -1474,7 +1477,7 @@ def checks_overview(state, metrics: dict) -> list[tuple[str, str, bool]]:
             "Journal requirements",
             f"Checked against {requirements.name or 'the limits you entered'}."
             if requirements
-            else "Not run. Enter your journal's limits under More checks.",
+            else "Enter your journal's limits under More checks to compare them.",
             bool(requirements),
         )
     )
