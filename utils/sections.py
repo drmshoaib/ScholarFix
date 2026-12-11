@@ -57,3 +57,14 @@ def extract_section(text: str, scope: str, max_chars: int = 3000) -> tuple[str, 
             return body[:max_chars], True
 
     return fallback, False
+
+
+def section_at(text: str, offset: int) -> str | None:
+    """Name of the section containing ``offset``, or ``None`` before the first heading."""
+    name = None
+    for match in _HEADING_RE.finditer(text):
+        if match.start() > offset:
+            break
+        if match.group("name")[0].isupper():
+            name = match.group("name").strip().capitalize()
+    return name

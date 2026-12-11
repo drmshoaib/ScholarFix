@@ -1,4 +1,4 @@
-"""PDF export helpers for ScholarFix feedback reports."""
+"""PDF export helpers for ScholarFix reports."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from reportlab.platypus import (
 )
 
 from config import ASSETS_DIR
+from feedback.findings import SEVERITIES, SEVERITY_LABELS, Finding
 
 
 def _add_page_number(canvas, doc) -> None:
@@ -30,16 +31,17 @@ def _add_page_number(canvas, doc) -> None:
     canvas.drawRightString(A4[0] - 72, 40, page_text)
 
 
-def generate_custom_pdf(
-    math_issues: list[str] | None,
-    citation_issues: list[str] | None,
-    rewritten_text: str | None = None,
-    tone: str | None = None,
-    level: str | None = None,
-) -> bytes:
-    """Generate a branded feedback PDF and return its bytes."""
-    buffer = BytesIO()
+_SEVERITY_COLOURS = {"high": "#b42318", "medium": "#b54708", "low": "#1f4e79"}
 
+
+def generate_report_pdf(
+    document_name: str,
+    findings: list[Finding],
+    summary_lines: list[str] | None = None,
+    rewritten_text: str | None = None,
+) -> bytes:
+    """Generate the manuscript report as a PDF and return its bytes."""
+    buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
@@ -47,79 +49,120 @@ def generate_custom_pdf(
         leftMargin=60,
         topMargin=60,
         bottomMargin=60,
+        title=f"ScholarFix report: {document_name}",
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("ReportTitle", parent=styles["Heading1"], fontSize=18)
+    meta_style = ParagraphStyle(
+        "Meta", parent=styles["Normal"], fontSize=10, textColor=colors.grey, leading=14
+    )
+    body_style = ParagraphStyle("Body", parent=styles["Normal"], fontSize=10.5, leading=15)
+    finding_style = ParagraphStyle(
+        "FindingTitle", parent=styles["Heading3"], fontSize=11.5, spaceBefore=10, spaceAfter=3
+    )
+    quote_style = ParagraphStyle(
+        "Quote",
+        parent=body_style,
+        fontName="Helvetica-Oblique",
+        textColor=colors.HexColor("#475467"),
+        leftIndent=14,
+        spaceBefore=4,
+        spaceAfter=4,
     )
 
     elements = []
-    styles = getSampleStyleSheet()
-
-    title_style = styles["Heading1"]
-    title_style.fontSize = 18
-    title_style.spaceAfter = 12
-
-    section_style = styles["Heading2"]
-    section_style.fontSize = 14
-    section_style.textColor = colors.HexColor("#1f4e79")
-    section_style.spaceBefore = 20
-    section_style.spaceAfter = 8
-
-    normal_style = styles["Normal"]
-    normal_style.fontSize = 11
-    normal_style.leading = 15
-
-    meta_style = ParagraphStyle(
-        name="MetaStyle",
-        parent=styles["Normal"],
-        fontSize=10,
-        textColor=colors.grey,
-        spaceAfter=10,
-    )
-
     logo_path = ASSETS_DIR / "logo.png"
     if logo_path.exists():
         try:
-            image = Image(str(logo_path), width=1.2 * inch, height=1.2 * inch)
-            elements.extend([image, Spacer(1, 0.3 * inch)])
+            elements.extend(
+                [Image(str(logo_path), width=0.9 * inch, height=0.9 * inch), Spacer(1, 0.15 * inch)]
+            )
         except Exception:
             pass
 
-    elements.append(Paragraph("ScholarFix AI Academic Feedback Report", title_style))
-    elements.append(HRFlowable(width="100%", thickness=1, color=colors.grey))
-    elements.append(Spacer(1, 0.3 * inch))
-
-    now = datetime.now().strftime("%d %B %Y")
-    meta_text = (
-        f"<b>Generated:</b> {escape(now)}<br/>"
-        f"<b>Tone:</b> {escape(tone or 'N/A')}<br/>"
-        f"<b>Academic Level:</b> {escape(level or 'N/A')}"
-    )
-    elements.extend([Paragraph(meta_text, meta_style), Spacer(1, 0.4 * inch)])
-
-    def render_section(title: str, items: list[str] | None) -> None:
-        elements.append(Paragraph(escape(title), section_style))
-        if not items:
-            elements.append(Paragraph("No issues detected.", normal_style))
-        else:
-            bullets = [ListItem(Paragraph(escape(issue), normal_style)) for issue in items]
-            elements.append(ListFlowable(bullets, bulletType="bullet", leftIndent=15))
-        elements.append(Spacer(1, 0.3 * inch))
-
-    render_section("Math Symbol Issues", math_issues)
-    render_section("Citation Issues", citation_issues)
-
-    if rewritten_text:
-        elements.append(Paragraph("AI-Rewritten Section", section_style))
-        elements.append(Spacer(1, 0.2 * inch))
-        for paragraph in rewritten_text.split("\n"):
-            if paragraph.strip():
-                elements.append(Paragraph(escape(paragraph.strip()), normal_style))
-                elements.append(Spacer(1, 0.15 * inch))
-
-    elements.append(Spacer(1, 0.5 * inch))
-    elements.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
-    elements.append(Spacer(1, 0.2 * inch))
+    elements.append(Paragraph("Manuscript report", title_style))
     elements.append(
         Paragraph(
-            "Copyright 2025 ScholarFix - Created by Dr. Muhammad Shoaib",
+            f"<b>Document:</b> {escape(document_name)}<br/>"
+            f"<b>Date:</b> {escape(datetime.now().strftime('%d %B %Y'))}",
+            meta_style,
+        )
+    )
+    elements.append(Spacer(1, 0.1 * inch))
+    elements.append(HRFlowable(width="100%", thickness=1, color=colors.lightgrey))
+
+    counts = [
+        f"{SEVERITY_LABELS[severity]}: "
+        f"<b>{sum(finding.severity == severity for finding in findings)}</b>"
+        for severity in SEVERITIES
+    ]
+    elements.append(Spacer(1, 0.12 * inch))
+    elements.append(Paragraph(" &nbsp;|&nbsp; ".join(counts), body_style))
+
+    if summary_lines:
+        bullets = [ListItem(Paragraph(escape(line), body_style)) for line in summary_lines]
+        elements.append(Spacer(1, 0.08 * inch))
+        elements.append(ListFlowable(bullets, bulletType="bullet", leftIndent=14))
+
+    if not findings:
+        elements.append(Spacer(1, 0.2 * inch))
+        elements.append(Paragraph("No issues were found by the automated checks.", body_style))
+
+    for severity in SEVERITIES:
+        group = [finding for finding in findings if finding.severity == severity]
+        if not group:
+            continue
+        section_style = ParagraphStyle(
+            f"Section-{severity}",
+            parent=styles["Heading2"],
+            fontSize=14,
+            spaceBefore=18,
+            spaceAfter=4,
+            textColor=colors.HexColor(_SEVERITY_COLOURS[severity]),
+        )
+        elements.append(Paragraph(f"{SEVERITY_LABELS[severity]} ({len(group)})", section_style))
+        for finding in group:
+            elements.append(
+                Paragraph(
+                    f"{escape(finding.title)} "
+                    f"<font size='9' color='#667085'>{escape(finding.category)}</font>",
+                    finding_style,
+                )
+            )
+            if finding.detail:
+                elements.append(Paragraph(escape(finding.detail), body_style))
+            for quote in finding.quotes:
+                location = f" ({escape(quote.location)})" if quote.location else ""
+                elements.append(
+                    Paragraph(f"\u201c{escape(quote.text)}\u201d{location}", quote_style)
+                )
+            if finding.suggestion:
+                elements.append(
+                    Paragraph(f"<b>What to do:</b> {escape(finding.suggestion)}", body_style)
+                )
+
+    if rewritten_text:
+        elements.append(
+            Paragraph(
+                "Suggested rewrite",
+                ParagraphStyle(
+                    "RewriteHead", parent=styles["Heading2"], fontSize=14, spaceBefore=18
+                ),
+            )
+        )
+        for paragraph in rewritten_text.split("\n"):
+            if paragraph.strip():
+                elements.append(Paragraph(escape(paragraph.strip()), body_style))
+                elements.append(Spacer(1, 0.1 * inch))
+
+    elements.append(Spacer(1, 0.3 * inch))
+    elements.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+    elements.append(Spacer(1, 0.1 * inch))
+    elements.append(
+        Paragraph(
+            "These checks are automated and do not replace a careful read. "
+            "Review every suggestion before using it. Generated by ScholarFix.",
             meta_style,
         )
     )

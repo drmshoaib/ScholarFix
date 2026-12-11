@@ -28,23 +28,28 @@ def suggest_rewording(
     text: str,
     scope: str = "full",
     tone: str = "Neutral",
-    level: str = "Undergraduate",
+    audience: str = "specialists in the field",
     model: str | None = None,
     max_chars: int = 3000,
     temperature: float = 0.5,
+    instruction: str = "",
 ) -> str:
     """Rewrite a manuscript excerpt while preserving technical meaning.
 
+    ``instruction`` adds one sentence on how far the rewrite may go.
     Raises ``RewriteError`` if the request fails or returns no text.
     """
     trimmed = text[:max_chars]
+    part = "passage" if scope == "full" else f"{scope} section"
 
     prompt = (
         "You are an expert academic editor.\n\n"
-        f"Rewrite the following {scope} section of an academic document.\n"
-        f"Make it suitable for a {level.lower()} audience with a {tone.lower()} tone.\n"
-        "Ensure grammar, clarity, sentence structure, and academic style are improved, "
-        "while keeping all technical meaning unchanged.\n\n"
+        f"Rewrite the following {part} of an academic manuscript.\n"
+        f"Write for {audience}, in a {tone.lower()} tone.\n"
+        "Improve grammar, clarity, sentence structure and academic style, while keeping all "
+        "technical meaning, numbers, citations and notation unchanged.\n"
+        f"{instruction}\n"
+        "Return only the rewritten text.\n\n"
         f"---\n{trimmed}\n---"
     )
 

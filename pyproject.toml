@@ -9,7 +9,7 @@ authors = [
   { name = "Dr. Muhammad Shoaib" }
 ]
 dependencies = [
-  "streamlit",
+  "streamlit>=1.40",
   "PyMuPDF",
   "pylatexenc",
   "openai",

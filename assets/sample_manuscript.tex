@@ -1,0 +1,59 @@
+% Illustrative sample for the ScholarFix demo. The study and its references are invented,
+% and the text contains deliberate problems for the checks to find.
+\documentclass{article}
+\begin{document}
+
+\title{Estimating Mixing Times in a Stratified Estuary with a Reduced Box Model}
+\author{A. N. Author}
+\maketitle
+
+\section{Abstract}
+We estimate vertical mixing times in a stratified estuary using a two-layer box model
+calibrated against salinity profiles. The model has three parameters, which we infer with
+MCMC from 14 months of observations. The inferred mixing time is $\tau = 3.2 \pm 0.4$ days in
+summer and falls to $1.1 \pm 0.2$ days during winter storms.
+
+\section{Introduction}
+Vertical mixing controls the exchange of salt, heat and nutrients between the surface and
+bottom layers of an estuary \cite{hansen1966, garcia2021}. Direct measurements of turbulent
+fluxes are expensive, so mixing is usually inferred from tracer budgets \cite{macready2010}.
+
+Although box models have been used for decades to describe estuarine exchange because they
+are simple to calibrate and cheap to run, their parameters are rarely reported with
+uncertainties, which makes it difficult to compare results between sites or to decide
+whether a seasonal change in the estimated mixing time reflects a real change in the
+the physics of the estuary or only the sensitivity of the fit to a small number of unusual
+profiles collected during storms.
+
+Here we calibrate a two-layer model with MCMC and report full posterior distributions.
+We compare the result with the CTD record described by \citet{okafor2019}.
+
+\section{Methods}
+The salinity of each layer evolves as
+\[
+  V_i \frac{dS_i}{dt} = Q (S_{\mathrm{in}} - S_i) + \frac{V_i}{\tau} (S_j - S_i),
+\]
+where $Q$ is the river discharge and $\tau$ is the mixing time. We sample the posterior with an
+adaptive Metropolis scheme \cite{haario2001} and discard the first 5000 iterations.
+CTD casts were taken every two weeks at three stations.
+
+\section{Results}
+The posterior for $\tau$ is unimodal in every season. Fig. 2 shows that the summer estimate
+is about three times the winter one, i.e. mixing is much faster in winter.
+
+\section{Conclusion}
+A two-layer box model with quantified uncertainty reproduces the seasonal cycle of mixing.
+
+\begin{thebibliography}{9}
+\bibitem{hansen1966} D. Hansen and M. Rattray, Gravitational circulation in straits and
+  estuaries, J. Mar. Res. 23 (1965) 104--122.
+\bibitem{garcia2020} L. Garcia, Tracer budgets in partially mixed estuaries, 2020.
+\bibitem{macready2010} P. MacCready and W. Geyer, Advances in estuarine physics,
+  Annu. Rev. Mar. Sci. 2 (2010) 35--58.
+\bibitem{haario2001} H. Haario, E. Saksman and J. Tamminen, An adaptive Metropolis
+  algorithm, Bernoulli 7 (2001) 223--242.
+\bibitem{simpson1990} J. Simpson et al., Tidal straining, density currents, and stirring in
+  the control of estuarine stratification, Estuaries 13 (1990) 125--132.
+\end{thebibliography}
+
+\end{document}

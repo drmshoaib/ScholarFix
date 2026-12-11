@@ -19,14 +19,14 @@ def test_tex_parser_extracts_plain_text(tex_upload: BytesIO) -> None:
 
 def test_tex_checks_read_raw_source(tex_upload: BytesIO) -> None:
     pytest.importorskip("pylatexenc")
-    from feedback.citation_checker import check_citations
+    from feedback.citation_checker import analyse_citations
     from feedback.math_checker import check_math_definitions
     from parsers import extract_document
 
     display_text, check_text = extract_document("paper.tex", tex_upload.getvalue())
 
     assert "smith2024" not in display_text
-    assert any("smith2024" in issue for issue in check_citations(check_text))
+    assert "smith2024" in analyse_citations(check_text).latex_keys
     assert check_math_definitions(check_text) != ["No math expressions detected."]
 
 
@@ -57,7 +57,21 @@ def test_docx_parser_extracts_paragraph_text() -> None:
 
 def test_pdf_report_generation_smoke() -> None:
     pytest.importorskip("reportlab")
-    from reports.pdf_generator import generate_clean_rewrite_pdf, generate_custom_pdf
+    from feedback.findings import Finding, Quote
+    from reports.pdf_generator import generate_clean_rewrite_pdf, generate_report_pdf
 
-    assert generate_custom_pdf(["Math issue"], ["Citation issue"]).startswith(b"%PDF")
+    findings = [
+        Finding(
+            severity="high",
+            category="Citations",
+            title="Citations with no <matching> reference",
+            detail="Cited but not in the reference list: [4] & [5].",
+            quotes=(Quote(text="A quoted <sentence>.", location="Introduction"),),
+            suggestion="Add the missing references.",
+        )
+    ]
+    report = generate_report_pdf("paper & draft.pdf", findings, ["Summary line."], "Rewrite.")
+
+    assert report.startswith(b"%PDF")
+    assert generate_report_pdf("empty.pdf", []).startswith(b"%PDF")
     assert generate_clean_rewrite_pdf("Improved <text> & more.").startswith(b"%PDF")

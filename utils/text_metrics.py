@@ -26,6 +26,67 @@ def count_syllables(word: str) -> int:
     return max(count, 1)
 
 
+_ABBREVIATIONS = {
+    "e.g", "i.e", "et al", "al", "fig", "figs", "eq", "eqs", "eqn", "sec", "ref", "refs",
+    "vs", "cf", "dr", "prof", "mr", "mrs", "ms", "no", "nos", "vol", "pp", "p", "ch",
+    "approx", "resp", "st", "inc", "ltd", "etc",
+}  # fmt: skip
+_SENTENCE_BREAK_RE = re.compile(
+    r"(?<=[.!?])[\"'\u201d\u2019)\]]*\s+(?=[\"'\u201c\u2018(\[]*[A-Z0-9])"
+)
+_TERMINATED_RE = re.compile(r"[.,;:!?\-\u2013\u2014]$")
+
+
+def _paragraphs(text: str) -> list[str]:
+    """Join wrapped lines into paragraphs, dropping headings and other short labels."""
+    paragraphs: list[str] = []
+    current: list[str] = []
+    lines = [line.strip() for line in text.splitlines()] + [""]
+    for index, line in enumerate(lines):
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        # A heading is short, unpunctuated and not continued in lower case on the next line.
+        is_label = (
+            bool(line)
+            and len(line.split()) <= 5
+            and not _TERMINATED_RE.search(line)
+            and not line[0].islower()
+            and not following[:1].islower()
+        )
+        if not line or is_label:
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            continue
+        current.append(line)
+    return paragraphs
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split prose into sentences.
+
+    Abbreviations ("e.g.", "Fig.", "et al."), initials and decimals do not end a
+    sentence. Headings and other short unpunctuated lines are left out.
+    """
+    sentences: list[str] = []
+    for paragraph in _paragraphs(text):
+        pending = ""
+        for chunk in _SENTENCE_BREAK_RE.split(paragraph):
+            pending = f"{pending} {chunk}".strip() if pending else chunk.strip()
+            last_word = pending.rstrip(".!?\"')]").rsplit(None, 1)[-1:] or [""]
+            token = last_word[0].lower().lstrip("(")
+            is_abbreviation = pending.endswith(".") and (
+                token in _ABBREVIATIONS or (len(token) == 1 and token.isalpha())
+            )
+            if is_abbreviation:
+                continue
+            if pending:
+                sentences.append(pending)
+            pending = ""
+        if pending:
+            sentences.append(pending)
+    return sentences
+
+
 def readability_metrics(text: str) -> dict[str, float | int | None]:
     """Return approximate word, sentence, and Flesch reading-ease metrics."""
     clean = re.sub(r"\s+", " ", text).strip()
@@ -37,7 +98,7 @@ def readability_metrics(text: str) -> dict[str, float | int | None]:
             "flesch": None,
         }
 
-    sentences = [sentence.strip() for sentence in re.split(r"[.!?]+", clean) if sentence.strip()]
+    sentences = split_sentences(text) or [clean]
     words = re.findall(r"\b[\w'-]+\b", clean)
 
     sentence_count = max(len(sentences), 1)

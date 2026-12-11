@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Redesigned the app for customers: a landing page with a sample paper and a privacy note,
+  then a three-step flow (Report, Improve, Export) in place of the tabs and sidebar.
+- Added a prioritised findings report. Citation, clarity and notation findings are ranked as
+  "Fix before submitting", "Worth checking" or "Suggestions", with quoted sentences and sections.
+- New clarity checks: sentences over 40 words, repeated words, undefined acronyms, long abstracts.
+- Sentence splitting no longer breaks on abbreviations, initials or decimals.
+- The PDF and Markdown exports now carry the findings report and the document name. The plain-text
+  report and the "Quick AI Summary" were removed.
+- Rewrite controls use plain wording ("How much should we change?") and the diff marks changes inline.
+- Requires Streamlit 1.40 or later; added `.streamlit/config.toml` (25 MB upload limit, minimal toolbar).
+- Citation checker now groups citations, reads lists and ranges (`[2, 5-7]`), natbib/biblatex
+  commands and author-year forms, and reconciles them with the reference list.
+- Added a BibTeX matcher: an optional `.bib` upload reports cited keys that are missing,
+  duplicate keys, close-match suggestions and cited entries with missing fields.
 - Fixed uploads being re-processed on every Streamlit rerun, which discarded the current rewrite.
 - The rewrite now uses the selected section and the "AI depth" temperature; API failures are shown as errors.
 - Math and citation checks on LaTeX uploads read the raw source, so `\cite` keys and `$...$` are seen.

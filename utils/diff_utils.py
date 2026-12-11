@@ -7,23 +7,17 @@ from html import escape
 
 
 def diff_highlight(original: str, rewritten: str) -> str:
-    """Return HTML showing token-level insertions and deletions."""
-    diff = difflib.ndiff(original.split(), rewritten.split())
+    """Return HTML marking word-level deletions with ``<del>`` and insertions with ``<ins>``.
+
+    All manuscript text is escaped, so the result is safe to render as HTML.
+    """
     result = []
-
-    for token in diff:
-        safe_token = escape(token[2:])
+    for token in difflib.ndiff(original.split(), rewritten.split()):
+        word = escape(token[2:])
         if token.startswith("- "):
-            result.append(
-                "<span style='color:#9f1239;background:#ffe4e6;padding:1px 3px;'>"
-                f"- {safe_token}</span>"
-            )
+            result.append(f"<del>{word}</del>")
         elif token.startswith("+ "):
-            result.append(
-                "<span style='color:#166534;background:#dcfce7;padding:1px 3px;'>"
-                f"+ {safe_token}</span>"
-            )
+            result.append(f"<ins>{word}</ins>")
         elif token.startswith("  "):
-            result.append(safe_token)
-
+            result.append(word)
     return " ".join(result)
