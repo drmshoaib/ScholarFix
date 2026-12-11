@@ -14,10 +14,19 @@
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
   color: #172554;
   font-size: 1.25rem;
   font-weight: 800;
   letter-spacing: -0.01em;
+}
+
+.brand-mark {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
 }
 
 .hero-title {
@@ -99,6 +108,7 @@
 }
 
 .doc-name {
+  margin-top: 1.2rem;
   color: #101828;
   font-size: 1.35rem;
   font-weight: 700;
@@ -267,4 +277,129 @@ footer {
   margin: 0.5rem 0 1.5rem;
   color: #475467;
   font-size: 0.9rem;
+}
+
+/* Rows that stay side by side on small screens. */
+.st-key-topbar [data-testid="stHorizontalBlock"],
+.st-key-stepbar [data-testid="stHorizontalBlock"],
+[class*="st-key-counts"] [data-testid="stHorizontalBlock"] {
+  flex-wrap: nowrap;
+}
+
+.st-key-topbar [data-testid="stColumn"],
+.st-key-stepbar [data-testid="stColumn"],
+[class*="st-key-counts"] [data-testid="stColumn"] {
+  min-width: 0 !important;
+}
+
+.st-key-stepbar {
+  margin: 0.9rem 0 0.4rem;
+}
+
+.st-key-stepbar button {
+  min-height: 2.9rem;
+}
+
+.st-key-stepbar button p {
+  font-weight: 600;
+}
+
+.verdict {
+  margin: 0.6rem 0 0.9rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: 10px;
+  font-size: 1.08rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.verdict-high { background: #fef3f2; color: #912018; }
+.verdict-medium { background: #fffaeb; color: #93370d; }
+.verdict-clear { background: #ecfdf3; color: #085d3a; }
+
+.tool-title {
+  color: #101828;
+  font-weight: 700;
+}
+
+.tool-text {
+  min-height: 3em;
+  margin-top: 0.25rem;
+  color: #475467;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.tool-status {
+  margin: 0.5rem 0 0.1rem;
+  color: #667085;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cta {
+  margin: 1rem 0 0.6rem;
+  color: #344054;
+  line-height: 1.5;
+}
+
+.cta b {
+  color: #101828;
+}
+
+.example-caption {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .block-container {
+    padding-top: 3.75rem;
+  }
+
+  .hero-title {
+    font-size: 1.85rem;
+    margin-top: 0.8rem;
+  }
+
+  .hero-text {
+    font-size: 1rem;
+  }
+
+  .metric-card {
+    padding: 0.55rem 0.65rem;
+  }
+
+  .metric-label {
+    min-height: 2.5em;
+    font-size: 0.7rem;
+    line-height: 1.25;
+  }
+
+  /* Buttons in the top bar take their natural width; the brand takes the rest. */
+  .st-key-topbar [data-testid="stColumn"]:not(:first-child) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+  }
+
+  .st-key-topbar button {
+    padding: 0.25rem 0.7rem;
+    min-height: 2.2rem;
+  }
+
+  .st-key-topbar button p {
+    white-space: nowrap;
+  }
+
+  .metric-value {
+    font-size: 1.35rem;
+  }
+
+  .st-key-stepbar button p,
+  .st-key-topbar button p {
+    font-size: 0.8rem;
+  }
+
+  .tool-text {
+    min-height: 0;
+  }
 }

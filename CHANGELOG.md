@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Redesigned the workspace: a top bar with a new mark, the document name, and a three-step bar
+  with full labels. The report opens with a one-line verdict, and the optional checks (BibTeX,
+  references online, journal requirements) are cards that open in place.
+- Signed-out visitors see an example of a marked-up rewrite before being asked to sign in.
+- The download step shows the report and the rewrite as two cards that say what each file holds.
+- On phones the upload box is on the first screen, and the counts and steps stay in one row.
+- Added a favicon.
+
 - Development mode is now off unless `REDPEN_DEV_MODE=true` is set, so a deployment with no
   configuration requires sign-in instead of sharing one test account.
 - Added a pricing section and an example report from the sample paper to the landing page.

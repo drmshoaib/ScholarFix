@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import difflib
 import logging
 import re
@@ -39,6 +40,7 @@ from feedback.journal_checker import (
     manuscript_facts,
 )
 from feedback.math_checker import check_math_definitions
+from feedback.reference_checker import CONFIRMED as REFERENCE_CONFIRMED
 from feedback.reference_checker import ERROR as REFERENCE_ERROR
 from feedback.reference_checker import (
     MAX_REFERENCES,
@@ -81,7 +83,24 @@ LEGAL_PAGES = {
 }
 CONTACT_MARKER = "{{CONTACT}}"
 
-STEPS = ["1 · Report", "2 · Improve", "3 · Export"]
+STEPS = ["Report", "Improve", "Export"]
+STEP_LABELS = {
+    "Report": "Read the report",
+    "Improve": "Improve the writing",
+    "Export": "Download",
+}
+# A sentence from the sample paper and a rewrite of it, used to show signed-out visitors
+# how suggested changes are marked. The rewrite was written for this example.
+EXAMPLE_ORIGINAL = (
+    "Although box models have been used for decades to describe estuarine exchange because "
+    "they are simple to calibrate and cheap to run, their parameters are rarely reported with "
+    "uncertainties, which makes it difficult to compare results between sites."
+)
+EXAMPLE_REWRITE = (
+    "Box models have described estuarine exchange for decades because they are simple to "
+    "calibrate and cheap to run. Their parameters, however, are rarely reported with "
+    "uncertainties, so results from different sites are hard to compare."
+)
 
 # Customer-facing labels mapped to what the rewrite helper needs.
 REWRITE_AUDIENCES = {
@@ -95,7 +114,12 @@ REWRITE_AMOUNTS = {
     "Substantial": (0.6, "Restructure sentences and reorder them within paragraphs for flow."),
 }
 
-st.set_page_config(page_title=APP_NAME, layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(
+    page_title=APP_NAME,
+    page_icon=str(ASSETS_DIR / "favicon.png"),
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +147,7 @@ def init_session_state() -> None:
         "rewrite_note": "",
         "rewrite_run": 0,
         "last_step": STEPS[0],
+        "open_tool": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -193,6 +218,7 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     st.session_state.rewrite_note = ""
     st.session_state.last_step = STEPS[0]
     st.session_state.pop("step_choice", None)
+    st.session_state.open_tool = None
     refresh_findings()
     return True
 
@@ -254,6 +280,47 @@ def apply_css() -> None:
         )
 
 
+@st.cache_data(show_spinner=False)
+def brand_mark() -> str:
+    """The mark as an inline image; Streamlit's HTML sanitiser removes inline SVG."""
+    path = ASSETS_DIR / "favicon.png"
+    if not path.exists():
+        return ""
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f'<img class="brand-mark" src="data:image/png;base64,{data}" alt="">'
+
+
+def brand_html() -> str:
+    """The mark and name, as HTML."""
+    return f'<div class="brand">{brand_mark()}<span>{escape(APP_NAME)}</span></div>'
+
+
+def render_top_bar(new_document: bool = False) -> None:
+    """Brand on the left; the account control and, if asked, a new-document button."""
+    with st.container(key="topbar"):
+        widths = [0.56, 0.22, 0.22] if new_document else [0.78, 0.22]
+        columns = st.columns(widths, vertical_alignment="center")
+        with columns[0]:
+            st.html(brand_html())
+        if new_document:
+            with columns[1]:
+                st.button("New document", on_click=reset_document, use_container_width=True)
+        with columns[-1]:
+            render_account()
+
+
+def render_severity_counts(counts: dict[str, int], key: str) -> None:
+    """Three counts, one per severity, kept in one row on every screen size."""
+    with st.container(key=key):
+        for column, severity in zip(st.columns(3), SEVERITIES, strict=True):
+            with column:
+                st.html(
+                    f'<div class="metric-card metric-{severity}">'
+                    f'<div class="metric-label">{escape(SEVERITY_LABELS[severity])}</div>'
+                    f'<div class="metric-value">{counts[severity]}</div></div>'
+                )
+
+
 def text_panel(label: str, body_html: str) -> None:
     """Render a labelled block of already-escaped manuscript text."""
     st.html(
@@ -295,8 +362,7 @@ def legal_page_text(page: str) -> str:
 def render_legal_page(page: str) -> None:
     """Render the privacy notice or the terms of use."""
     st.html(
-        f'<div class="brand">{escape(APP_NAME)}</div>'
-        '<a class="back-link" href="./">&larr; Back to ScholarFix</a>'
+        brand_html() + '<a class="back-link" href="./">&larr; Back to ScholarFix</a>'
     )
     st.markdown(legal_page_text(page))
 
@@ -530,13 +596,7 @@ def render_example_report() -> None:
         f"lists {len(findings)} findings; {len(shown)} are shown here. To see all of it, "
         "use the sample paper button above.</div>"
     )
-    for column, severity in zip(st.columns(3), SEVERITIES, strict=True):
-        with column:
-            st.html(
-                f'<div class="metric-card metric-{severity}">'
-                f'<div class="metric-label">{escape(SEVERITY_LABELS[severity])}</div>'
-                f'<div class="metric-value">{counts[severity]}</div></div>'
-            )
+    render_severity_counts(counts, key="counts_example")
     for finding in shown:
         render_finding(finding)
 
@@ -581,11 +641,7 @@ def render_pricing() -> None:
 
 def render_landing() -> None:
     """Explain the product and take the first upload."""
-    brand_col, account_col = st.columns([0.78, 0.22], vertical_alignment="center")
-    with brand_col:
-        st.html(f'<div class="brand">{escape(APP_NAME)}</div>')
-    with account_col:
-        render_account()
+    render_top_bar()
 
     pitch, upload = st.columns([0.56, 0.44], gap="large")
     with pitch:
@@ -682,31 +738,33 @@ def render_landing() -> None:
 
 
 def render_workspace_header() -> str:
-    """Render the document bar and step navigation; return the current step."""
+    """Render the top bar, the document and the step bar; return the current step."""
+    render_top_bar(new_document=True)
     metrics = readability_metrics(st.session_state.raw_text)
-    name_col, action_col, account_col = st.columns(
-        [0.52, 0.26, 0.22], vertical_alignment="bottom"
+    st.html(
+        f'<div class="doc-name">{escape(st.session_state.file_name)}</div>'
+        f'<div class="doc-meta">{metrics["words"]:,} words &middot; '
+        f'{metrics["sentences"]:,} sentences &middot; '
+        f'{metrics["avg_sentence_len"]} words per sentence on average</div>'
     )
-    with name_col:
-        st.html(
-            f'<div class="brand">{escape(APP_NAME)}</div>'
-            f'<div class="doc-name">{escape(st.session_state.file_name)}</div>'
-            f'<div class="doc-meta">{metrics["words"]:,} words &middot; '
-            f'{metrics["sentences"]:,} sentences &middot; '
-            f'{metrics["avg_sentence_len"]} words per sentence on average</div>'
-        )
-    with action_col:
-        st.button("Check another document", on_click=reset_document, use_container_width=True)
-    with account_col:
-        render_account()
 
-    if st.session_state.get("step_choice") is None:
-        st.session_state.step_choice = st.session_state.last_step
-    choice = st.segmented_control(
-        "Step", STEPS, key="step_choice", label_visibility="collapsed"
-    )
-    step = choice or st.session_state.last_step
+    step = st.session_state.get("step_choice") or st.session_state.last_step
+    if step not in STEPS:
+        step = STEPS[0]
     st.session_state.last_step = step
+    with st.container(key="stepbar"):
+        for number, (column, name) in enumerate(
+            zip(st.columns(len(STEPS), gap="small"), STEPS, strict=True), start=1
+        ):
+            with column:
+                st.button(
+                    f"{number}. {STEP_LABELS[name]}",
+                    key=f"step_{name}",
+                    type="primary" if name == step else "secondary",
+                    on_click=go_to,
+                    args=(name,),
+                    use_container_width=True,
+                )
     return step
 
 
@@ -736,23 +794,22 @@ def render_finding(finding) -> None:
 
 def render_bib_control() -> None:
     """Let the author check citations against a .bib file."""
-    with st.expander("Check citations against your BibTeX file", expanded=False):
-        if st.session_state.bib_name:
-            st.write(f"Checking against **{st.session_state.bib_name}**.")
-            st.button("Remove this file", on_click=remove_bib)
-            return
+    if st.session_state.bib_name:
+        st.write(f"Checking against **{st.session_state.bib_name}**.")
+        st.button("Remove this file", on_click=remove_bib)
+        return
 
-        bib_file = st.file_uploader(
-            "Upload the .bib file used by this manuscript",
-            type=["bib"],
-            help="Every cited key is checked against the file.",
-        )
-        if bib_file:
-            st.session_state.bib_name = bib_file.name
-            st.session_state.bib_text = bib_file.getvalue().decode("utf-8", errors="replace")
-            st.session_state.reference_results = []
-            refresh_findings()
-            st.rerun()
+    bib_file = st.file_uploader(
+        "Upload the .bib file used by this manuscript",
+        type=["bib"],
+        help="Every cited key is checked against the file.",
+    )
+    if bib_file:
+        st.session_state.bib_name = bib_file.name
+        st.session_state.bib_text = bib_file.getvalue().decode("utf-8", errors="replace")
+        st.session_state.reference_results = []
+        refresh_findings()
+        st.rerun()
 
 
 def current_journal_requirements() -> JournalRequirements | None:
@@ -795,125 +852,201 @@ def clear_journal_requirements() -> None:
 
 def render_journal_control() -> None:
     """Let the author enter their journal's requirements."""
-    with st.expander("Check against your journal's requirements"):
-        profiles = load_profiles(JOURNAL_PROFILES_PATH)
-        options = ["Custom", *profiles]
-        stored = st.session_state.journal_requirements or {}
-        # Widget values are dropped when this step is not on screen, so restore them.
-        seed = {
-            "jr_profile": stored.get("name") if stored.get("name") in options else "Custom",
-            "jr_abstract": stored.get("abstract_words", 0),
-            "jr_main": stored.get("main_text_words", 0),
-            "jr_refs": stored.get("max_references", 0),
-            "jr_sections": list(stored.get("required_sections", [])),
-            "jr_style": stored.get("citation_style", "Either"),
-        }
-        for key, value in seed.items():
-            st.session_state.setdefault(key, value)
+    profiles = load_profiles(JOURNAL_PROFILES_PATH)
+    options = ["Custom", *profiles]
+    stored = st.session_state.journal_requirements or {}
+    # Widget values are dropped when this step is not on screen, so restore them.
+    seed = {
+        "jr_profile": stored.get("name") if stored.get("name") in options else "Custom",
+        "jr_abstract": stored.get("abstract_words", 0),
+        "jr_main": stored.get("main_text_words", 0),
+        "jr_refs": stored.get("max_references", 0),
+        "jr_sections": list(stored.get("required_sections", [])),
+        "jr_style": stored.get("citation_style", "Either"),
+    }
+    for key, value in seed.items():
+        st.session_state.setdefault(key, value)
 
-        st.selectbox("Start from", options, key="jr_profile", on_change=apply_journal_profile)
-        st.caption(
-            "The profiles are starting points, not the rules of a particular journal. "
-            "Enter the limits from your journal's author guidelines. Zero means no limit."
+    st.selectbox("Start from", options, key="jr_profile", on_change=apply_journal_profile)
+    st.caption(
+        "The profiles are starting points, not the rules of a particular journal. "
+        "Enter the limits from your journal's author guidelines. Zero means no limit."
+    )
+    abstract_col, main_col, refs_col = st.columns(3)
+    with abstract_col:
+        st.number_input("Abstract word limit", min_value=0, step=10, key="jr_abstract")
+    with main_col:
+        st.number_input("Main text word limit", min_value=0, step=100, key="jr_main")
+    with refs_col:
+        st.number_input("Most references allowed", min_value=0, step=5, key="jr_refs")
+    st.multiselect("Sections that must be present", list(SECTION_PATTERNS), key="jr_sections")
+    st.radio("Citation style", CITATION_STYLES, key="jr_style", horizontal=True)
+
+    apply_col, clear_col, _ = st.columns([0.3, 0.3, 0.4])
+    with apply_col:
+        st.button(
+            "Check my manuscript",
+            type="primary",
+            on_click=apply_journal_requirements,
+            use_container_width=True,
         )
-        abstract_col, main_col, refs_col = st.columns(3)
-        with abstract_col:
-            st.number_input("Abstract word limit", min_value=0, step=10, key="jr_abstract")
-        with main_col:
-            st.number_input("Main text word limit", min_value=0, step=100, key="jr_main")
-        with refs_col:
-            st.number_input("Most references allowed", min_value=0, step=5, key="jr_refs")
-        st.multiselect("Sections that must be present", list(SECTION_PATTERNS), key="jr_sections")
-        st.radio("Citation style", CITATION_STYLES, key="jr_style", horizontal=True)
-
-        apply_col, clear_col, _ = st.columns([0.3, 0.3, 0.4])
-        with apply_col:
+    with clear_col:
+        if stored:
             st.button(
-                "Check my manuscript",
-                type="primary",
-                on_click=apply_journal_requirements,
-                use_container_width=True,
+                "Stop checking", on_click=clear_journal_requirements, use_container_width=True
             )
-        with clear_col:
-            if stored:
-                st.button(
-                    "Stop checking", on_click=clear_journal_requirements, use_container_width=True
-                )
 
 
 def render_reference_control() -> None:
     """Let the author verify the reference list against Crossref."""
-    with st.expander("Verify your references online"):
-        references = collect_references(st.session_state.check_text, st.session_state.bib_text)
-        if not references:
-            st.write(
-                "We could not find a reference list to check. For a LaTeX manuscript that uses "
-                "BibTeX, add the .bib file above first."
-            )
-            return
-
-        count = min(len(references), MAX_REFERENCES)
+    references = collect_references(st.session_state.check_text, st.session_state.bib_text)
+    if not references:
         st.write(
-            f"Looks up {count} {'reference' if count == 1 else 'references'} in Crossref, the "
-            "registry publishers use for DOIs. It confirms that each one exists and that the "
-            "title, year and first author agree with the published record."
+            "We could not find a reference list to check. For a LaTeX manuscript that uses "
+            "BibTeX, add the .bib file above first."
         )
-        notes = [
-            "This sends your reference list to Crossref (crossref.org). "
-            "Your manuscript text is not sent."
-        ]
-        if len(references) > MAX_REFERENCES:
-            notes.append(f"Only the first {MAX_REFERENCES} references are checked.")
-        st.caption(" ".join(notes))
+        return
 
-        label = "Verify again" if st.session_state.reference_results else "Verify references"
-        if not st.button(label, type="primary"):
-            return
+    count = min(len(references), MAX_REFERENCES)
+    st.write(
+        f"Looks up {count} {'reference' if count == 1 else 'references'} in Crossref, the "
+        "registry publishers use for DOIs. It confirms that each one exists and that the "
+        "title, year and first author agree with the published record."
+    )
+    notes = [
+        "This sends your reference list to Crossref (crossref.org). "
+        "Your manuscript text is not sent."
+    ]
+    if len(references) > MAX_REFERENCES:
+        notes.append(f"Only the first {MAX_REFERENCES} references are checked.")
+    st.caption(" ".join(notes))
 
-        progress = st.progress(0.0, text="Looking up references...")
-        results = verify_references(
-            references[:MAX_REFERENCES],
-            on_progress=lambda done, total: progress.progress(
-                done / total, text=f"Looked up {done} of {total} references"
-            ),
+    label = "Verify again" if st.session_state.reference_results else "Verify references"
+    if not st.button(label, type="primary"):
+        return
+
+    progress = st.progress(0.0, text="Looking up references...")
+    results = verify_references(
+        references[:MAX_REFERENCES],
+        on_progress=lambda done, total: progress.progress(
+            done / total, text=f"Looked up {done} of {total} references"
+        ),
+    )
+    progress.empty()
+    if results and all(result.status == REFERENCE_ERROR for result in results):
+        st.error("We could not reach Crossref just now. Please try again in a moment.")
+        if DEV_MODE:
+            st.caption(f"Developer detail: {results[0].detail}")
+        return
+    st.session_state.reference_results = results
+    refresh_findings()
+    st.rerun()
+
+
+def verdict(counts: dict[str, int]) -> tuple[str, str]:
+    """A one-sentence summary of the report, and its tone: ``high``, ``medium`` or ``clear``."""
+    high = counts["high"]
+    other = counts["medium"] + counts["low"]
+    if high:
+        text = f"{high} {'thing' if high == 1 else 'things'} to fix before you submit"
+        return "high", text + (f", and {other} more worth a look." if other else ".")
+    if other:
+        return "medium", (
+            f"Nothing that must be fixed before you submit. {other} "
+            f"{'point is' if other == 1 else 'points are'} worth a look."
         )
-        progress.empty()
-        if results and all(result.status == REFERENCE_ERROR for result in results):
-            st.error("We could not reach Crossref just now. Please try again in a moment.")
-            if DEV_MODE:
-                st.caption(f"Developer detail: {results[0].detail}")
-            return
-        st.session_state.reference_results = results
-        refresh_findings()
-        st.rerun()
+    return "clear", (
+        "No issues found. The checks cover citations, references, sentence length, repeated "
+        "words and acronyms; a careful read is still worth your time."
+    )
+
+
+def toggle_tool(key: str) -> None:
+    """Open one of the extra checks, or close it if it is open (button callback)."""
+    st.session_state.open_tool = None if st.session_state.open_tool == key else key
+
+
+def extra_checks() -> list[tuple[str, str, str, str, str]]:
+    """The extra checks as (key, title, description, status, action)."""
+    state = st.session_state
+    checks = []
+    if state.is_latex:
+        checks.append(
+            (
+                "bib",
+                "Your BibTeX file",
+                "Check every cited key against the .bib file the manuscript uses.",
+                f"Using {state.bib_name}" if state.bib_name else "Not added",
+                "Add the .bib file" if not state.bib_name else "Change",
+            )
+        )
+    results = state.reference_results
+    confirmed = sum(result.status == REFERENCE_CONFIRMED for result in results)
+    checks.append(
+        (
+            "refs",
+            "References online",
+            "Confirm that each reference exists and matches the published record.",
+            f"{confirmed} of {len(results)} confirmed" if results else "Not run",
+            "Verify references" if not results else "See details",
+        )
+    )
+    requirements = current_journal_requirements()
+    checks.append(
+        (
+            "journal",
+            "Journal requirements",
+            "Check word limits, the number of references and required sections.",
+            f"Checking: {requirements.name or 'your limits'}" if requirements else "Not set",
+            "Set the limits" if not requirements else "Change",
+        )
+    )
+    return checks
+
+
+def render_extra_checks() -> None:
+    """Cards for the optional checks; the open one is shown in full below them."""
+    renderers = {
+        "bib": render_bib_control,
+        "refs": render_reference_control,
+        "journal": render_journal_control,
+    }
+    checks = extra_checks()
+    if st.session_state.open_tool not in {check[0] for check in checks}:
+        st.session_state.open_tool = None
+
+    st.html('<div class="group-title">More checks</div>')
+    for column, (key, title, text, status, action) in zip(
+        st.columns(len(checks), gap="small"), checks, strict=True
+    ):
+        is_open = st.session_state.open_tool == key
+        with column, st.container(border=True, key=f"tool_{key}"):
+            st.html(
+                f'<div class="tool-title">{escape(title)}</div>'
+                f'<div class="tool-text">{escape(text)}</div>'
+                f'<div class="tool-status">{escape(status)}</div>'
+            )
+            st.button(
+                "Close" if is_open else action,
+                key=f"open_{key}",
+                on_click=toggle_tool,
+                args=(key,),
+                use_container_width=True,
+            )
+    if st.session_state.open_tool:
+        with st.container(border=True, key="tool_panel"):
+            renderers[st.session_state.open_tool]()
 
 
 def render_report_step() -> None:
-    """Render the prioritised findings."""
+    """Render the verdict, the optional checks and the prioritised findings."""
     findings = st.session_state.findings
     counts = count_by_severity(findings)
 
-    for column, severity in zip(st.columns(3), SEVERITIES, strict=True):
-        with column:
-            st.html(
-                f'<div class="metric-card metric-{severity}">'
-                f'<div class="metric-label">{escape(SEVERITY_LABELS[severity])}</div>'
-                f'<div class="metric-value">{counts[severity]}</div></div>'
-            )
-
-    if st.session_state.citation_summary:
-        lines = "<br>".join(escape(line) for line in st.session_state.citation_summary)
-        st.html(f'<div class="note">{lines}</div>')
-    render_bib_control()
-    render_reference_control()
-    render_journal_control()
-
-    if not findings:
-        st.html(
-            '<div class="all-clear"><b>No issues found.</b> The automated checks found nothing '
-            "to flag. They cover citations, sentence length, repeated words and acronyms; a "
-            "careful read is still worth your time.</div>"
-        )
+    tone, text = verdict(counts)
+    st.html(f'<div class="verdict verdict-{tone}">{escape(text)}</div>')
+    render_severity_counts(counts, key="counts_report")
+    render_extra_checks()
 
     for severity in SEVERITIES:
         group = [finding for finding in findings if finding.severity == severity]
@@ -923,6 +1056,11 @@ def render_report_step() -> None:
         for finding in group:
             render_finding(finding)
 
+    st.html('<div class="group-title">Details</div>')
+    if st.session_state.citation_summary:
+        with st.expander("What we checked"):
+            for line in st.session_state.citation_summary:
+                st.write(line)
     with st.expander("See the text we read from your document"):
         st.caption(
             "If this does not look like your manuscript, the file did not convert cleanly "
@@ -1105,9 +1243,18 @@ def render_improve_step() -> None:
     )
 
     if not current_email():
-        st.info(
-            f"Sign in to ask for a rewrite. New accounts start with {FREE_TRIAL_WORDS:,} free "
-            "words. Signing in reloads the page, so you will need to upload your manuscript again."
+        with st.container(border=True):
+            st.html(
+                '<div class="panel-label">An example of how a rewrite is shown</div>'
+                f'<div class="text-panel">{diff_highlight(EXAMPLE_ORIGINAL, EXAMPLE_REWRITE)}</div>'
+                '<div class="note example-caption">Red is removed and green is added. This '
+                "sentence is from our sample paper. For your manuscript you choose, paragraph "
+                "by paragraph, whether to use each rewrite.</div>"
+            )
+        st.html(
+            '<div class="cta"><b>Sign in to ask for a rewrite.</b> New accounts start with '
+            f"{FREE_TRIAL_WORDS:,} free words. "
+            "Signing in reloads the page, so you will need to upload your manuscript again.</div>"
         )
         if st.button("Sign in to continue", type="primary"):
             start_sign_in()
@@ -1156,16 +1303,20 @@ def render_export_step() -> None:
     name = st.session_state.file_name
     stem = Path(name).stem.replace(" ", "_").lower() or "manuscript"
 
-    st.html('<div class="group-title">Your report</div>')
-    include_rewrite = False
-    if rewrite_text:
-        include_rewrite = st.checkbox("Include the rewritten section", value=False)
-    else:
-        st.caption("The report lists every finding.")
-    report_rewrite = rewrite_text if include_rewrite else None
-
-    pdf_col, markdown_col = st.columns(2)
-    with pdf_col:
+    report_col, rewrite_col = st.columns(2, gap="medium")
+    with report_col, st.container(border=True, key="export_report"):
+        st.html(
+            '<div class="tool-title">The report</div>'
+            '<div class="tool-text">Every finding, most serious first, with the sentence it '
+            "refers to and what to do about it, plus the results of any extra checks you ran. "
+            "Share it with a supervisor or co-author.</div>"
+            f'<div class="tool-status">{len(findings)} '
+            f'{"finding" if len(findings) == 1 else "findings"} &middot; PDF</div>'
+        )
+        include_rewrite = False
+        if rewrite_text:
+            include_rewrite = st.checkbox("Include the rewritten section", value=False)
+        report_rewrite = rewrite_text if include_rewrite else None
         st.download_button(
             "Download the report (PDF)",
             generate_report_pdf(name, findings, summary, report_rewrite),
@@ -1174,34 +1325,40 @@ def render_export_step() -> None:
             type="primary",
             use_container_width=True,
         )
-    with markdown_col:
         st.download_button(
-            "Download as Markdown",
+            "Or download it as Markdown",
             generate_markdown_report(name, findings, summary, report_rewrite),
             file_name=f"{stem}_scholarfix_report.md",
             mime="text/markdown",
-            use_container_width=True,
+            type="tertiary",
         )
 
-    if not rewrite_text:
+    with rewrite_col, st.container(border=True, key="export_rewrite"):
+        if not rewrite_text:
+            st.html(
+                '<div class="tool-title">Your rewrite</div>'
+                '<div class="tool-text">Ask for a rewrite in step 2. You can then download it '
+                "as a Word document with tracked changes and accept or reject each change in "
+                "Word.</div>"
+                '<div class="tool-status">No rewrite yet</div>'
+            )
+            st.button(
+                "Go to step 2", on_click=go_to, args=(STEPS[1],), use_container_width=True
+            )
+            return
+
+        section = st.session_state.rewrite_section
+        section_stem = f"{stem}_{section.replace(' ', '_').lower()}"
+        used = sum(accepted)
         st.html(
-            '<div class="note">Ask for a rewrite in step 2 to download it here as a Word '
-            "document with tracked changes.</div>"
+            f'<div class="tool-title">Your rewrite: {escape(section)}</div>'
+            '<div class="tool-text">The section with your chosen rewrites as Word tracked '
+            "changes, so you accept or reject each change in Word. This is the section only, "
+            "as text.</div>"
+            f'<div class="tool-status">{used} rewritten '
+            f'{"paragraph" if used == 1 else "paragraphs"} in use &middot; '
+            "change your choices in step 2</div>"
         )
-        return
-
-    section = st.session_state.rewrite_section
-    section_stem = f"{stem}_{section.replace(' ', '_').lower()}"
-    used = sum(accepted)
-    st.html(
-        f'<div class="group-title">Your rewrite: {escape(section)}</div>'
-        f'<div class="note">{used} rewritten '
-        f'{"paragraph" if used == 1 else "paragraphs"} in use. '
-        "Change your choices in step 2.</div>"
-    )
-
-    word_col, text_col = st.columns(2)
-    with word_col:
         st.download_button(
             "Download with tracked changes (Word)",
             generate_tracked_changes_docx(f"{name}: {section}", items, accepted),
@@ -1210,8 +1367,6 @@ def render_export_step() -> None:
             type="primary",
             use_container_width=True,
         )
-        st.caption("Accept or reject each change in Word. This is the section only, as text.")
-    with text_col:
         extension = "tex" if st.session_state.is_latex else "txt"
         st.download_button(
             "Download the revised LaTeX (.tex)"
@@ -1222,9 +1377,6 @@ def render_export_step() -> None:
             mime="text/plain",
             use_container_width=True,
         )
-
-    extra_col, _ = st.columns(2)
-    with extra_col:
         if st.session_state.is_latex:
             original = final_text(items, [False] * len(items))
             diff = "".join(
@@ -1236,21 +1388,21 @@ def render_export_step() -> None:
                 )
             )
             st.download_button(
-                "Download the changes as a diff",
+                "Or download the changes as a diff",
                 diff or "No changes.\n",
                 file_name=f"{section_stem}.diff",
                 mime="text/plain",
-                use_container_width=True,
+                type="tertiary",
             )
         else:
             st.download_button(
-                "Download the revised text (PDF)",
+                "Or download the revised text as a PDF",
                 generate_clean_rewrite_pdf(
                     rewritten_text=rewrite_text, title=f"{name}: {section}"
                 ),
                 file_name=f"{section_stem}_revised.pdf",
                 mime="application/pdf",
-                use_container_width=True,
+                type="tertiary",
             )
 
 
