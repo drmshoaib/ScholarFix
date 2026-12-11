@@ -57,6 +57,8 @@ ScholarFix helps turn a manuscript review session into an actionable deliverable
 | Clarity checks | Sentences over 40 words, repeated words, undefined acronyms, long abstracts | Points to specific passages instead of a single score |
 | Math review | Detects mathematical notation and prompts definition checks | Encourages clearer variable and equation exposition |
 | Citation review | Reconciles numeric, LaTeX, and author-year citations with the reference list | Lists citations with no reference, references never cited, and numbering gaps |
+| Reference verification | Looks each reference up in Crossref on request | Flags DOIs that do not exist and references that disagree with the published record |
+| Journal requirements | Checks word limits, reference count, required sections and citation style entered by the author | Catches desk-rejection problems before submission |
 | BibTeX matching | Checks cited keys against an optional `.bib` upload | Finds missing and duplicate keys, likely typos, and cited entries lacking fields |
 | AI rewrite | Rewrites a chosen section paragraph by paragraph, with tone, reader and amount of change | Authors use or decline each paragraph |
 | Tracked changes | Exports the accepted rewrites as Word revisions; LaTeX users also get revised `.tex` and a diff | Fits how supervisors, co-authors and editors already review |
@@ -136,6 +138,8 @@ redpen_mvp/
 |   |-- ai_suggestions.py          # OpenAI-backed rewrite helper
 |   |-- citation_checker.py        # Citation extraction and reference-list checks
 |   |-- findings.py                # Prioritised findings from all checks
+|   |-- journal_checker.py         # Word limits, required sections, citation style
+|   |-- reference_checker.py       # Reference verification against Crossref
 |   |-- rewrite.py                 # Paragraph-by-paragraph section rewriting
 |   `-- math_checker.py            # Math-notation prompts
 |-- parsers/
@@ -216,6 +220,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - `.env` and Firebase credential JSON files are ignored.
 - The app sends the chosen section (up to 20,000 characters per request) to the configured OpenAI model only when a rewrite is requested.
 - Deterministic checks run locally over extracted text.
+- Reference verification is opt-in and sends the reference list, not the manuscript text, to Crossref.
 - `components/signin_component.html` contains placeholder Firebase web config values.
 - Avoid uploading confidential manuscripts unless the deployment environment, data handling process, and API usage policy are appropriate for that material.
 - For production deployment, use Streamlit secrets or equivalent secret management, not local JSON credentials.
@@ -224,7 +229,8 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 
 - Citation and math checks are heuristics over extracted text; author-year matching is approximate.
 - PDF extraction quality depends on the source PDF structure.
-- BibTeX matching checks keys and basic fields; it does not validate entries against external databases.
+- Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
+- Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
 - Firebase sign-in is present but should be reviewed before production deployment.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
@@ -234,6 +240,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 
 - Tracked changes applied to the uploaded Word file itself, preserving its formatting.
 - Section-aware manuscript parsing for abstract, introduction, methods, results, and conclusion.
+- Named-journal profiles maintained from published author guidelines.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.
 - Deployment hardening with Streamlit secrets and Firebase domain restrictions.

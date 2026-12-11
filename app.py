@@ -14,7 +14,22 @@ from config import APP_NAME, ASSETS_DIR, DEV_MODE, OPENAI_MODEL
 from feedback.ai_suggestions import RewriteError
 from feedback.citation_checker import analyse_citations, split_reference_list
 from feedback.findings import SEVERITIES, SEVERITY_LABELS, build_findings, count_by_severity
+from feedback.journal_checker import (
+    CITATION_STYLES,
+    SECTION_PATTERNS,
+    JournalRequirements,
+    journal_findings,
+    load_profiles,
+    manuscript_facts,
+)
 from feedback.math_checker import check_math_definitions
+from feedback.reference_checker import ERROR as REFERENCE_ERROR
+from feedback.reference_checker import (
+    MAX_REFERENCES,
+    collect_references,
+    reference_findings,
+    verify_references,
+)
 from feedback.rewrite import (
     final_text,
     limit_passages,
@@ -39,6 +54,7 @@ USE_REWRITE = "Use the rewrite"
 KEEP_ORIGINAL = "Keep my text"
 SAMPLE_PATH = ASSETS_DIR / "sample_manuscript.tex"
 SAMPLE_NAME = "Sample paper"
+JOURNAL_PROFILES_PATH = ASSETS_DIR / "journal_profiles.json"
 
 STEPS = ["1 · Report", "2 · Improve", "3 · Export"]
 
@@ -74,6 +90,8 @@ def init_session_state() -> None:
         "citation_summary": [],
         "bib_name": None,
         "bib_text": "",
+        "reference_results": [],
+        "journal_requirements": None,
         "is_latex": False,
         "rewrite_items": [],
         "rewrite_accepted": [],
@@ -87,11 +105,33 @@ def init_session_state() -> None:
 
 
 def refresh_findings() -> None:
-    """Recompute the findings from the current document and .bib file."""
-    report = analyse_citations(st.session_state.check_text, st.session_state.bib_text)
-    st.session_state.citation_summary = report.summary
-    st.session_state.findings = build_findings(
-        st.session_state.raw_text, report, st.session_state.math_issues
+    """Recompute the findings from the document and every check that has been run."""
+    state = st.session_state
+    report = analyse_citations(state.check_text, state.bib_text)
+    summary = list(report.summary)
+    extra = []
+
+    if state.reference_results:
+        lines, findings = reference_findings(state.reference_results)
+        summary.extend(lines)
+        extra.extend(findings)
+
+    requirements = JournalRequirements.from_dict(state.journal_requirements or {})
+    if state.journal_requirements:
+        facts = manuscript_facts(
+            state.raw_text, report, source=state.check_text if state.is_latex else ""
+        )
+        lines, findings = journal_findings(requirements, facts)
+        summary.extend(lines)
+        extra.extend(findings)
+
+    state.citation_summary = summary
+    state.findings = build_findings(
+        state.raw_text,
+        report,
+        state.math_issues,
+        extra=extra,
+        check_abstract_length=not (state.journal_requirements and requirements.abstract_words),
     )
 
 
@@ -121,6 +161,7 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     st.session_state.math_issues = check_math_definitions(check_text)
     st.session_state.bib_name = None
     st.session_state.bib_text = ""
+    st.session_state.reference_results = []
     st.session_state.is_latex = Path(name).suffix.lower() == ".tex"
     st.session_state.rewrite_items = []
     st.session_state.rewrite_accepted = []
@@ -170,6 +211,7 @@ def remove_bib() -> None:
     """Stop checking against the uploaded .bib file (button callback)."""
     st.session_state.bib_name = None
     st.session_state.bib_text = ""
+    st.session_state.reference_results = []
     refresh_findings()
 
 
@@ -280,8 +322,8 @@ def render_landing() -> None:
         (
             "A citation and reference check",
             "Citations with no reference, references you never cite, gaps in the numbering and "
-            "duplicate entries. Add your .bib file and every cited key is checked, with likely "
-            "typos pointed out.",
+            "duplicate entries. You can also verify each reference against the published "
+            "record and check your journal's word limits.",
         ),
         (
             "The sentences to fix first",
@@ -321,8 +363,8 @@ def render_landing() -> None:
         '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
         "The checks run inside this app. Your file is held in memory for your session and is "
         "not saved; closing the tab discards it.<br>"
-        "Text leaves the app only if you ask for a rewrite. The part you choose is then "
-        "sent to OpenAI to produce the suggestion."
+        "Text leaves the app only when you ask. A rewrite sends the part you choose to "
+        "OpenAI. Verifying references sends your reference list, and nothing else, to Crossref."
         "<br>ScholarFix is an automated check of the writing and references. It does not "
         "judge whether the science is correct.</div>"
     )
@@ -398,8 +440,142 @@ def render_bib_control() -> None:
         if bib_file:
             st.session_state.bib_name = bib_file.name
             st.session_state.bib_text = bib_file.getvalue().decode("utf-8", errors="replace")
+            st.session_state.reference_results = []
             refresh_findings()
             st.rerun()
+
+
+def current_journal_requirements() -> JournalRequirements | None:
+    """The journal requirements being checked, if any."""
+    stored = st.session_state.journal_requirements
+    return JournalRequirements.from_dict(stored) if stored else None
+
+
+def apply_journal_profile() -> None:
+    """Fill the requirement inputs from the chosen profile (selectbox callback)."""
+    profile = load_profiles(JOURNAL_PROFILES_PATH).get(st.session_state.jr_profile)
+    if profile:
+        st.session_state.jr_abstract = profile.abstract_words
+        st.session_state.jr_main = profile.main_text_words
+        st.session_state.jr_refs = profile.max_references
+        st.session_state.jr_sections = list(profile.required_sections)
+        st.session_state.jr_style = profile.citation_style
+
+
+def apply_journal_requirements() -> None:
+    """Start checking against the entered requirements (button callback)."""
+    st.session_state.journal_requirements = JournalRequirements.from_dict(
+        {
+            "name": st.session_state.jr_profile,
+            "abstract_words": st.session_state.jr_abstract,
+            "main_text_words": st.session_state.jr_main,
+            "max_references": st.session_state.jr_refs,
+            "required_sections": st.session_state.jr_sections,
+            "citation_style": st.session_state.jr_style,
+        }
+    ).to_dict()
+    refresh_findings()
+
+
+def clear_journal_requirements() -> None:
+    """Stop checking against journal requirements (button callback)."""
+    st.session_state.journal_requirements = None
+    refresh_findings()
+
+
+def render_journal_control() -> None:
+    """Let the author enter their journal's requirements."""
+    with st.expander("Check against your journal's requirements"):
+        profiles = load_profiles(JOURNAL_PROFILES_PATH)
+        options = ["Custom", *profiles]
+        stored = st.session_state.journal_requirements or {}
+        # Widget values are dropped when this step is not on screen, so restore them.
+        seed = {
+            "jr_profile": stored.get("name") if stored.get("name") in options else "Custom",
+            "jr_abstract": stored.get("abstract_words", 0),
+            "jr_main": stored.get("main_text_words", 0),
+            "jr_refs": stored.get("max_references", 0),
+            "jr_sections": list(stored.get("required_sections", [])),
+            "jr_style": stored.get("citation_style", "Either"),
+        }
+        for key, value in seed.items():
+            st.session_state.setdefault(key, value)
+
+        st.selectbox("Start from", options, key="jr_profile", on_change=apply_journal_profile)
+        st.caption(
+            "The profiles are starting points, not the rules of a particular journal. "
+            "Enter the limits from your journal's author guidelines. Zero means no limit."
+        )
+        abstract_col, main_col, refs_col = st.columns(3)
+        with abstract_col:
+            st.number_input("Abstract word limit", min_value=0, step=10, key="jr_abstract")
+        with main_col:
+            st.number_input("Main text word limit", min_value=0, step=100, key="jr_main")
+        with refs_col:
+            st.number_input("Most references allowed", min_value=0, step=5, key="jr_refs")
+        st.multiselect("Sections that must be present", list(SECTION_PATTERNS), key="jr_sections")
+        st.radio("Citation style", CITATION_STYLES, key="jr_style", horizontal=True)
+
+        apply_col, clear_col, _ = st.columns([0.3, 0.3, 0.4])
+        with apply_col:
+            st.button(
+                "Check my manuscript",
+                type="primary",
+                on_click=apply_journal_requirements,
+                use_container_width=True,
+            )
+        with clear_col:
+            if stored:
+                st.button(
+                    "Stop checking", on_click=clear_journal_requirements, use_container_width=True
+                )
+
+
+def render_reference_control() -> None:
+    """Let the author verify the reference list against Crossref."""
+    with st.expander("Verify your references online"):
+        references = collect_references(st.session_state.check_text, st.session_state.bib_text)
+        if not references:
+            st.write(
+                "We could not find a reference list to check. For a LaTeX manuscript that uses "
+                "BibTeX, add the .bib file above first."
+            )
+            return
+
+        count = min(len(references), MAX_REFERENCES)
+        st.write(
+            f"Looks up {count} {'reference' if count == 1 else 'references'} in Crossref, the "
+            "registry publishers use for DOIs. It confirms that each one exists and that the "
+            "title, year and first author agree with the published record."
+        )
+        notes = [
+            "This sends your reference list to Crossref (crossref.org). "
+            "Your manuscript text is not sent."
+        ]
+        if len(references) > MAX_REFERENCES:
+            notes.append(f"Only the first {MAX_REFERENCES} references are checked.")
+        st.caption(" ".join(notes))
+
+        label = "Verify again" if st.session_state.reference_results else "Verify references"
+        if not st.button(label, type="primary"):
+            return
+
+        progress = st.progress(0.0, text="Looking up references...")
+        results = verify_references(
+            references[:MAX_REFERENCES],
+            on_progress=lambda done, total: progress.progress(
+                done / total, text=f"Looked up {done} of {total} references"
+            ),
+        )
+        progress.empty()
+        if results and all(result.status == REFERENCE_ERROR for result in results):
+            st.error("We could not reach Crossref just now. Please try again in a moment.")
+            if DEV_MODE:
+                st.caption(f"Developer detail: {results[0].detail}")
+            return
+        st.session_state.reference_results = results
+        refresh_findings()
+        st.rerun()
 
 
 def render_report_step() -> None:
@@ -419,6 +595,8 @@ def render_report_step() -> None:
         lines = "<br>".join(escape(line) for line in st.session_state.citation_summary)
         st.html(f'<div class="note">{lines}</div>')
     render_bib_control()
+    render_reference_control()
+    render_journal_control()
 
     if not findings:
         st.html(

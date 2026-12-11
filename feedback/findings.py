@@ -250,15 +250,21 @@ def build_findings(
     text: str,
     citation_report: CitationReport,
     math_issues: list[str] | None = None,
+    extra: list[Finding] | None = None,
+    check_abstract_length: bool = True,
 ) -> list[Finding]:
-    """Run the prose checks on ``text`` and merge them with the citation and math checks.
+    """Run the prose checks on ``text`` and merge them with the other checks.
 
-    Findings are returned most severe first.
+    ``extra`` carries findings from optional checks (reference verification,
+    journal requirements). ``check_abstract_length`` is switched off when a
+    journal limit for the abstract is being checked instead. Findings are
+    returned most severe first.
     """
     body, _references = split_reference_list(text)
     findings = citation_findings(citation_report)
+    findings.extend(extra or [])
     for finding in (
-        abstract_finding(body),
+        abstract_finding(body) if check_abstract_length else None,
         long_sentence_finding(body),
         repeated_word_finding(body),
         acronym_finding(body),

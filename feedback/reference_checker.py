@@ -1,0 +1,443 @@
+"""Verify references against Crossref.
+
+Each reference is looked up by DOI when it has one, and by a bibliographic
+search otherwise. The result says whether a published record was found and
+whether its title, year and authors agree with what the manuscript gives.
+
+Crossref does not index every book, thesis, report or preprint, so "not
+found" means "could not be confirmed", never "does not exist". Only reference
+details are sent; the manuscript text is not.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+
+from bibtex.bib_matcher import (
+    BibEntry,
+    extract_cite_keys,
+    parse_bibtex,
+    strip_latex_comments,
+)
+from feedback.citation_checker import split_reference_list
+from feedback.findings import Finding, Quote
+
+CROSSREF_WORKS_URL = "https://api.crossref.org/works"
+DOI_HANDLE_URL = "https://doi.org/api/handles/"
+MAX_REFERENCES = 50
+_TIMEOUT_SECONDS = 12
+_MAX_ATTEMPTS = 4
+
+CONFIRMED = "confirmed"
+DOI_MISSING = "doi_missing"
+MISMATCH = "mismatch"
+NOT_FOUND = "not_found"
+SKIPPED = "skipped"
+ERROR = "error"
+
+Fetch = Callable[[str], tuple[int, dict | None]]
+
+_DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\"<>{}]+")
+_YEAR_RE = re.compile(r"\b(?:1[6-9]|20)\d{2}\b")
+_TAG_RE = re.compile(r"<[^>]+>")
+_BIBITEM_SPLIT_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
+_NUMBERED_ENTRY_RE = re.compile(r"^[ \t]*(?:\[(\d{1,3})\]|(\d{1,3})[.)])[ \t]+", flags=re.MULTILINE)
+_ENTRY_START_RE = re.compile(
+    r"^[A-Z\u00C0-\u00DE][\w'\u2019\-]+,?\s+(?:[A-Z]\.|[A-Z][a-z]+\b|and\b|&)"
+)
+_NOT_INDEXED_RE = re.compile(
+    r"arxiv|thesis|dissertation|technical report|tech\. rep|preprint|personal communication|"
+    r"in preparation|submitted|unpublished|https?://(?!(?:dx\.)?doi\.org)",
+    flags=re.IGNORECASE,
+)
+_NOT_INDEXED_TYPES = {
+    "book", "booklet", "phdthesis", "mastersthesis", "thesis", "techreport", "report", "misc",
+    "online", "manual", "unpublished", "software", "dataset", "patent",
+}  # fmt: skip
+
+
+class ReferenceCheckError(RuntimeError):
+    """Raised when the lookup service cannot be reached."""
+
+
+@dataclass(frozen=True)
+class Reference:
+    """One reference as the manuscript gives it."""
+
+    label: str
+    text: str
+    title: str = ""
+    year: str = ""
+    doi: str = ""
+    kind: str = ""
+
+
+@dataclass(frozen=True)
+class ReferenceResult:
+    """Outcome of looking one reference up."""
+
+    reference: Reference
+    status: str
+    detail: str = ""
+    matched_doi: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Collecting references from the manuscript
+# ---------------------------------------------------------------------------
+
+
+def _clean_doi(text: str) -> str:
+    match = _DOI_RE.search(text)
+    return match.group().rstrip(".,;)]") if match else ""
+
+
+def _plain_latex(text: str) -> str:
+    text = re.sub(r"\\[A-Za-z]+\*?|[{}]", " ", text.replace("~", " ").replace("--", "-"))
+    return " ".join(text.split())
+
+
+def references_from_bib(entries: list[BibEntry], cited: set[str]) -> list[Reference]:
+    """References for the cited BibTeX entries, or for all entries if none are cited."""
+    seen: set[str] = set()
+    references = []
+    for entry in entries:
+        if entry.key in seen or (cited and entry.key not in cited):
+            continue
+        seen.add(entry.key)
+        fields = entry.fields
+        title = _plain_latex(fields.get("title", ""))
+        venue = fields.get("journal") or fields.get("journaltitle") or fields.get("booktitle", "")
+        authors = _plain_latex(fields.get("author") or fields.get("editor", ""))
+        text = ". ".join(part for part in (authors, title, _plain_latex(venue), entry.year) if part)
+        references.append(
+            Reference(
+                label=entry.key,
+                text=text,
+                title=title,
+                year=entry.year or "",
+                doi=_clean_doi(fields.get("doi", "") or fields.get("url", "")),
+                kind=entry.entry_type,
+            )
+        )
+    return references
+
+
+def references_from_bibitems(source: str) -> list[Reference]:
+    """References from a ``thebibliography`` environment."""
+    source = strip_latex_comments(source)
+    end = source.find("\\end{thebibliography}")
+    parts = _BIBITEM_SPLIT_RE.split(source if end == -1 else source[:end])
+    references = []
+    for key, body in zip(parts[1::2], parts[2::2], strict=False):
+        text = _plain_latex(body)
+        if text:
+            references.append(Reference(label=key.strip(), text=text, doi=_clean_doi(body)))
+    return references
+
+
+def references_from_text(reference_list: str) -> list[Reference]:
+    """References from the plain text of a reference list.
+
+    Numbered lists are split at their numbers. Unnumbered lists are split at
+    blank lines, or failing that at lines that look like the start of an entry.
+    """
+    markers = list(_NUMBERED_ENTRY_RE.finditer(reference_list))
+    entries: list[tuple[str, str]] = []
+    starts_numbered = bool(markers) and not reference_list[: markers[0].start()].strip()
+    if len(markers) >= 2 or starts_numbered:
+        for index, marker in enumerate(markers):
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(reference_list)
+            number = marker.group(1) or marker.group(2)
+            entries.append((f"[{number}]", reference_list[marker.end() : end]))
+    else:
+        blocks = [block for block in re.split(r"\n[ \t]*\n", reference_list) if block.strip()]
+        if len(blocks) < 2:
+            blocks, current = [], ""
+            for line in reference_list.splitlines():
+                line = line.strip()
+                if current and _ENTRY_START_RE.match(line) and _YEAR_RE.search(current):
+                    blocks.append(current)
+                    current = line
+                else:
+                    current = f"{current} {line}".strip()
+            if current:
+                blocks.append(current)
+        entries = [(f"Reference {number}", block) for number, block in enumerate(blocks, start=1)]
+
+    references = []
+    for label, body in entries:
+        text = " ".join(body.split())
+        if len(text.split()) >= 4:
+            references.append(Reference(label=label, text=text, doi=_clean_doi(text)))
+    return references
+
+
+def collect_references(check_text: str, bib_text: str = "") -> list[Reference]:
+    """Gather the manuscript's references from the best available source."""
+    if bib_text.strip():
+        cited = set(extract_cite_keys(check_text))
+        cited = set() if "*" in cited else cited
+        return references_from_bib(parse_bibtex(bib_text), cited)
+    if "\\bibitem" in check_text:
+        return references_from_bibitems(check_text)
+    _body, reference_list = split_reference_list(check_text)
+    return references_from_text(reference_list) if reference_list else []
+
+
+# ---------------------------------------------------------------------------
+# Looking references up
+# ---------------------------------------------------------------------------
+
+
+def http_fetch(url: str) -> tuple[int, dict | None]:
+    """GET a JSON document. Returns ``(status, data)``; ``data`` is ``None`` on HTTP errors.
+
+    A rate-limit or overload response is retried after a short wait.
+    """
+    contact = os.getenv("CROSSREF_MAILTO", "").strip()
+    agent = f"ScholarFix/0.1 (mailto:{contact})" if contact else "ScholarFix/0.1"
+    request = urllib.request.Request(url, headers={"User-Agent": agent})
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 503) or attempt == _MAX_ATTEMPTS - 1:
+                return exc.code, None
+            retry_after = exc.headers.get("Retry-After", "") if exc.headers else ""
+            time.sleep(
+                min(float(retry_after), 10.0) if retry_after.isdigit() else 2.0 * (attempt + 1)
+            )
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise ReferenceCheckError(str(exc)) from exc
+    return 429, None
+
+
+def _tokens(text: str) -> list[str]:
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _title_score(candidate_title: str, reference: Reference) -> float:
+    """How well a Crossref title agrees with the reference, from 0 to 1."""
+    candidate = _tokens(candidate_title)
+    if len(candidate) < 2:
+        return 0.0
+    if reference.title:
+        return difflib.SequenceMatcher(
+            a=" ".join(candidate), b=" ".join(_tokens(reference.title)), autojunk=False
+        ).ratio()
+    present = set(_tokens(reference.text))
+    significant = [token for token in candidate if len(token) > 2] or candidate
+    return sum(token in present for token in significant) / len(significant)
+
+
+def _item_title(item: dict) -> str:
+    titles = item.get("title") or []
+    return " ".join(_TAG_RE.sub("", titles[0]).split()) if titles else ""
+
+
+def _item_years(item: dict) -> set[int]:
+    years = set()
+    for field_name in ("issued", "published", "published-print", "published-online"):
+        parts = (item.get(field_name) or {}).get("date-parts") or [[]]
+        if parts[0] and isinstance(parts[0][0], int):
+            years.add(parts[0][0])
+    return years
+
+
+def _compare(reference: Reference, item: dict, threshold: float) -> ReferenceResult:
+    """Compare a reference with the Crossref record believed to be the same work."""
+    title = _item_title(item)
+    doi = item.get("DOI", "")
+    record_years = _item_years(item)
+    described = f"\u201c{title}\u201d" + (f" ({min(record_years)})" if record_years else "")
+
+    if _title_score(title, reference) < threshold:
+        return ReferenceResult(
+            reference, MISMATCH, f"The DOI belongs to a different work: {described}.", doi
+        )
+
+    given_years = {int(year) for year in _YEAR_RE.findall(reference.year or reference.text)}
+    if given_years and record_years:
+        gap = min(abs(given - record) for given in given_years for record in record_years)
+        if gap > 1:
+            return ReferenceResult(
+                reference,
+                MISMATCH,
+                f"The year differs: the published record gives {min(record_years)} "
+                "(it may be a reprint or a later edition).",
+                doi,
+            )
+
+    families = [author.get("family", "") for author in item.get("author") or []]
+    if families and families[0]:
+        given = set(_tokens(reference.text))
+        if not set(_tokens(families[0])) <= given:
+            return ReferenceResult(
+                reference,
+                MISMATCH,
+                f"The first author differs: the published record gives {families[0]}.",
+                doi,
+            )
+    return ReferenceResult(reference, CONFIRMED, described, doi)
+
+
+def verify_reference(reference: Reference, fetch: Fetch = http_fetch) -> ReferenceResult:
+    """Look one reference up and report what was found."""
+    if reference.doi:
+        quoted = urllib.parse.quote(reference.doi, safe="/")
+        status, data = fetch(f"{CROSSREF_WORKS_URL}/{quoted}")
+        if status == 200 and data:
+            return _compare(reference, data.get("message", {}), threshold=0.6)
+        if status == 404:
+            handle_status, handle = fetch(f"{DOI_HANDLE_URL}{quoted}")
+            if handle_status == 200 and (handle or {}).get("responseCode") == 1:
+                return ReferenceResult(
+                    reference, SKIPPED, "The DOI is registered outside Crossref.", reference.doi
+                )
+            return ReferenceResult(reference, DOI_MISSING, f"DOI {reference.doi} does not exist.")
+        return ReferenceResult(reference, ERROR, f"Lookup failed (HTTP {status}).")
+
+    if reference.kind in _NOT_INDEXED_TYPES or _NOT_INDEXED_RE.search(reference.text):
+        return ReferenceResult(reference, SKIPPED, "Books, theses and preprints are not checked.")
+
+    query = urllib.parse.urlencode(
+        {
+            "query.bibliographic": reference.text[:400],
+            "rows": 5,
+            "select": "DOI,title,author,issued,published,container-title",
+        }
+    )
+    status, data = fetch(f"{CROSSREF_WORKS_URL}?{query}")
+    if status != 200 or not data:
+        return ReferenceResult(reference, ERROR, f"Lookup failed (HTTP {status}).")
+
+    threshold = 0.85 if reference.title else 0.9
+    items = data.get("message", {}).get("items") or []
+    scored = sorted(
+        ((_title_score(_item_title(item), reference), item) for item in items),
+        key=lambda pair: -pair[0],
+    )
+    matches = [_compare(reference, item, threshold) for score, item in scored if score >= threshold]
+    if not matches:
+        return ReferenceResult(reference, NOT_FOUND, "No matching record was found in Crossref.")
+    # Several records can share a title (reprints, editions); prefer one that agrees.
+    return next((match for match in matches if match.status == CONFIRMED), matches[0])
+
+
+def verify_references(
+    references: list[Reference],
+    fetch: Fetch = http_fetch,
+    on_progress: Callable[[int, int], None] | None = None,
+    max_workers: int = 2,
+) -> list[ReferenceResult]:
+    """Look up each reference, in order. A failed lookup becomes an ``error`` result."""
+
+    def check(reference: Reference) -> ReferenceResult:
+        try:
+            return verify_reference(reference, fetch)
+        except ReferenceCheckError as exc:
+            return ReferenceResult(reference, ERROR, f"Lookup failed: {exc}")
+
+    results: list[ReferenceResult | None] = [None] * len(references)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(check, ref): index for index, ref in enumerate(references)}
+        for done, future in enumerate(as_completed(futures), start=1):
+            results[futures[future]] = future.result()
+            if on_progress:
+                on_progress(done, len(references))
+    return [result for result in results if result is not None]
+
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+
+def _quotes(results: list[ReferenceResult], limit: int = 8) -> tuple[Quote, ...]:
+    return tuple(
+        Quote(
+            text=result.reference.text[:300], location=f"{result.reference.label}: {result.detail}"
+        )
+        for result in results[:limit]
+    )
+
+
+def _count(results: list[ReferenceResult], noun: str = "reference") -> str:
+    return f"{len(results)} {noun if len(results) == 1 else noun + 's'}"
+
+
+def reference_findings(results: list[ReferenceResult]) -> tuple[list[str], list[Finding]]:
+    """Summary lines and findings for a set of lookup results."""
+    by_status: dict[str, list[ReferenceResult]] = {}
+    for result in results:
+        by_status.setdefault(result.status, []).append(result)
+
+    checked = len(results) - len(by_status.get(SKIPPED, [])) - len(by_status.get(ERROR, []))
+    summary = [
+        f"References checked online: {len(by_status.get(CONFIRMED, []))} of {checked} "
+        "confirmed against Crossref."
+    ]
+    if by_status.get(SKIPPED):
+        summary.append(
+            f"{_count(by_status[SKIPPED])} not checked online (books, theses, preprints "
+            "and DOIs registered elsewhere)."
+        )
+    if by_status.get(ERROR):
+        summary.append(f"{_count(by_status[ERROR])} could not be looked up; try again later.")
+
+    findings = []
+    if by_status.get(DOI_MISSING):
+        group = by_status[DOI_MISSING]
+        findings.append(
+            Finding(
+                severity="high",
+                category="References",
+                title=f"{_count(group)} with a DOI that does not exist",
+                detail="These DOIs are not registered. A reader following them will reach nothing.",
+                quotes=_quotes(group),
+                suggestion="Correct each DOI from the publisher's page, or check the reference "
+                "is real.",
+            )
+        )
+    if by_status.get(MISMATCH):
+        group = by_status[MISMATCH]
+        findings.append(
+            Finding(
+                severity="medium",
+                category="References",
+                title=f"{_count(group)} {'disagrees' if len(group) == 1 else 'disagree'} "
+                "with the published record",
+                detail="A published record was found, but a detail in your reference differs.",
+                quotes=_quotes(group),
+                suggestion="Compare each one with the publisher's page and correct the reference.",
+            )
+        )
+    if by_status.get(NOT_FOUND):
+        group = by_status[NOT_FOUND]
+        findings.append(
+            Finding(
+                severity="medium",
+                category="References",
+                title=f"{_count(group)} not found in Crossref",
+                detail="No matching record was found. Crossref does not index everything, so "
+                "this is a prompt to check, not proof of an error.",
+                quotes=_quotes(group),
+                suggestion="Confirm each one by hand, and add a DOI where the work has one.",
+            )
+        )
+    return summary, findings

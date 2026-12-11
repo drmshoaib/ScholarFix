@@ -1,0 +1,36 @@
+{
+  "Research article (typical)": {
+    "abstract_words": 250,
+    "main_text_words": 0,
+    "max_references": 0,
+    "required_sections": [
+      "Abstract",
+      "Introduction",
+      "Conclusion",
+      "References"
+    ],
+    "citation_style": "Either"
+  },
+  "Letter or short communication (typical)": {
+    "abstract_words": 150,
+    "main_text_words": 3000,
+    "max_references": 30,
+    "required_sections": [
+      "Abstract",
+      "References"
+    ],
+    "citation_style": "Either"
+  },
+  "Review article (typical)": {
+    "abstract_words": 300,
+    "main_text_words": 0,
+    "max_references": 0,
+    "required_sections": [
+      "Abstract",
+      "Introduction",
+      "Conclusion",
+      "References"
+    ],
+    "citation_style": "Either"
+  }
+}

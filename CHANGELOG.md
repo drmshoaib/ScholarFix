@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added online reference verification. On request, each reference is looked up in Crossref by DOI
+  or by a bibliographic search, and the report flags DOIs that do not exist, references that
+  disagree with the published record (title, year, first author) and references not found.
+  Only the reference list is sent. Set `CROSSREF_MAILTO` to use Crossref's faster pool.
+- Added journal requirement checks: abstract and main-text word limits, a cap on references,
+  required sections and citation style, entered by the author or started from an editable profile
+  in `assets/journal_profiles.json`.
 - Rewrites now cover a whole section, or the whole document up to 20,000 characters per request,
   one paragraph at a time. Sections are detected from the manuscript's headings.
 - Each rewritten paragraph can be used or declined, individually or all at once.
