@@ -29,20 +29,326 @@
   height: 1.75rem;
 }
 
+/* Landing and information pages: a soft wash behind everything. */
+.stApp:has(.nav) {
+  background:
+    radial-gradient(60rem 28rem at 15% -5%, #e0e7ff 0%, transparent 60%),
+    radial-gradient(50rem 26rem at 90% 0%, #ede9fe 0%, transparent 55%),
+    #f8faff;
+}
+
+.stApp:has(.nav) [data-testid="stHeader"] {
+  background: transparent;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 2.5rem;
+}
+
+.nav-home {
+  color: inherit;
+  text-decoration: none;
+}
+
+.nav-links {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.nav-links a {
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  color: #344054;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nav-links a:hover {
+  background: rgba(255, 255, 255, 0.7);
+  color: #101828;
+}
+
+.nav-links a.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+}
+
+.st-key-topbar button {
+  border-radius: 999px;
+  border: 1.5px solid #172554;
+  background: transparent;
+  font-weight: 600;
+}
+
+.hero {
+  max-width: 50rem;
+  margin: 3.5rem auto 2.2rem;
+  text-align: center;
+}
+
 .hero-title {
   color: #101828;
-  font-size: 2.5rem;
+  font-size: 3.4rem;
   font-weight: 800;
-  line-height: 1.12;
-  letter-spacing: -0.02em;
-  margin: 1.4rem 0 0.7rem;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  margin-bottom: 1.1rem;
+}
+
+.hero-accent {
+  background: linear-gradient(90deg, #2563eb 0%, #6d28d9 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .hero-text {
-  color: #475467;
-  font-size: 1.08rem;
-  line-height: 1.55;
   max-width: 40rem;
+  margin: 0 auto;
+  color: #475467;
+  font-size: 1.12rem;
+  line-height: 1.6;
+}
+
+/* The upload card. */
+.st-key-upload_card {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 1.25rem 1.4rem 1rem;
+  border: 1px solid #e4e7ec;
+  border-radius: 22px;
+  background: #ffffff;
+  box-shadow: 0 24px 48px -24px rgba(29, 78, 216, 0.28), 0 2px 6px rgba(16, 24, 40, 0.04);
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] {
+  min-height: 9.5rem;
+  border: 1.5px dashed #c7d2fe;
+  border-radius: 16px;
+  background: #f8faff;
+}
+
+.st-key-upload_card section[data-testid="stFileUploaderDropzone"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  text-align: center;
+}
+
+.st-key-upload_card section[data-testid="stFileUploaderDropzone"]::before {
+  content: "Drop your manuscript here";
+  color: #101828;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
+  padding: 0.45rem 1.3rem;
+  border: none;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button:hover {
+  background: #1e40af;
+  color: #ffffff;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzoneInstructions"] {
+  margin: 0;
+}
+
+.st-key-upload_card [data-testid="stFileUploaderDropzone"]:hover {
+  border-color: #6366f1;
+  background: #eef2ff;
+}
+
+.st-key-upload_actions button {
+  border-radius: 999px;
+}
+
+.upload-note {
+  color: #667085;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  text-align: right;
+}
+
+.centred {
+  text-align: center;
+}
+
+.section-text {
+  max-width: 42rem;
+  color: #475467;
+  line-height: 1.55;
+  margin-bottom: 1.1rem;
+}
+
+.section-text.centred {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* Example cards: the whole card is the button. */
+[data-testid="stColumn"]:has([class*="st-key-try_"]) > [data-testid="stVerticalBlock"] {
+  height: 100%;
+}
+
+[class*="st-key-try_"] {
+  position: relative;
+  height: 100%;
+  padding: 1.1rem 1.2rem 1.2rem;
+  border: 1px solid #e4e7ec;
+  border-radius: 18px;
+  background: #ffffff;
+  transition: box-shadow 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+}
+
+[class*="st-key-try_"]:hover,
+[class*="st-key-try_"]:has(button:focus-visible) {
+  border-color: #c7d2fe;
+  box-shadow: 0 16px 32px -18px rgba(29, 78, 216, 0.35);
+  transform: translateY(-2px);
+}
+
+[class*="st-key-try_"] [data-testid="stElementContainer"],
+[class*="st-key-try_"] .stButton {
+  position: static;
+}
+
+[class*="st-key-try_"] button {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.try-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: #101828;
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.try-arrow {
+  color: #1d4ed8;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.try-text {
+  min-height: 2.9em;
+  margin: 0.35rem 0 0.8rem;
+  color: #475467;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.try-preview {
+  position: relative;
+  height: 7.6rem;
+  overflow: hidden;
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  background: #f5f7fb;
+  color: #344054;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.try-preview::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.2rem;
+  background: linear-gradient(rgba(245, 247, 251, 0), #f5f7fb);
+}
+
+.try-preview b {
+  color: #101828;
+}
+
+.try-preview mark {
+  padding: 0 0.15rem;
+  border-radius: 3px;
+  background: #fee4e2;
+  color: #912018;
+}
+
+.try-preview del {
+  background: #fee4e2;
+  color: #b42318;
+}
+
+.try-preview ins {
+  background: #dcfae6;
+  color: #085d3a;
+  text-decoration: none;
+}
+
+.pill {
+  display: inline-block;
+  margin: 0 0.4rem 0.3rem 0;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.pill-high { background: #fee4e2; color: #912018; }
+.pill-medium { background: #fef0c7; color: #93370d; }
+.pill-low { background: #d1e9ff; color: #194185; }
+
+/* Information pages. */
+.page-title {
+  margin: 2.5rem 0 1rem;
+  color: #101828;
+  font-size: 2.3rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.list-card {
+  margin-bottom: 0.7rem;
+}
+
+.prose {
+  max-width: 42rem;
+  color: #344054;
+  font-size: 1.05rem;
+  line-height: 1.65;
+}
+
+.prose a,
+.page-cta a {
+  color: #1d4ed8;
+}
+
+.page-cta {
+  margin-top: 2.2rem;
+  font-weight: 700;
+}
+
+.page-cta a {
+  text-decoration: none;
 }
 
 .section-title {
@@ -356,9 +662,45 @@ footer {
     padding-top: 3.75rem;
   }
 
+  .hero {
+    margin-top: 1.6rem;
+  }
+
   .hero-title {
-    font-size: 1.85rem;
-    margin-top: 0.8rem;
+    font-size: 2.1rem;
+  }
+
+  /* The tabs move under the brand and scroll sideways if they do not fit. */
+  .nav {
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .nav-links {
+    flex-basis: 100%;
+    justify-content: flex-start;
+    gap: 0;
+    overflow-x: auto;
+    margin-left: -0.45rem;
+  }
+
+  .nav-links a {
+    padding: 0.3rem 0.45rem;
+    font-size: 0.82rem;
+    white-space: nowrap;
+  }
+
+  .upload-note {
+    text-align: left;
+  }
+
+  [class*="st-key-try_"] {
+    height: auto;
+  }
+
+  .page-title {
+    font-size: 1.8rem;
+    margin-top: 1.5rem;
   }
 
   .hero-text {
@@ -402,4 +744,9 @@ footer {
   .tool-text {
     min-height: 0;
   }
+}
+
+.stApp:has(.nav) [data-testid="stExpander"] details {
+  border-radius: 12px;
+  background: #ffffff;
 }

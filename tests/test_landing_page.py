@@ -28,20 +28,24 @@ def test_pack_lines_empty_without_configured_packs() -> None:
     assert app.pack_lines(plans, lambda _price_id: "£9.00") == []
 
 
-def test_example_findings_prefers_quotes_and_one_per_severity() -> None:
-    quoted = Finding("medium", "Clarity", "Long sentence", quotes=(Quote("A long sentence."),))
-    findings = [
-        Finding("high", "Citations", "Missing reference"),
-        Finding("medium", "Citations", "Uncited reference"),
-        quoted,
-        Finding("low", "Clarity", "Acronyms"),
-    ]
-    chosen = app.example_findings(findings)
-    titles = [finding.title for finding in chosen]
-    assert titles == ["Missing reference", "Long sentence", "Acronyms"]
-
-
 def test_sample_report_finds_problems() -> None:
+    assert app.sample_report()
+
+
+def test_try_previews_quote_the_sample_report() -> None:
     findings = app.sample_report()
-    assert findings
-    assert len(app.example_findings(findings)) == min(3, len(findings))
+    citations = app.try_preview("citations", findings)
+    assert "pill-high" in citations and "garcia2021" in citations
+    sentences = app.try_preview("sentences", findings)
+    assert "<mark>the the</mark>" in sentences
+    assert "<ins>" in app.try_preview("rewrite", findings)
+
+
+def test_try_previews_are_empty_without_matching_findings() -> None:
+    findings = [Finding("low", "Notation", "Symbols", quotes=(Quote("<x>"),))]
+    assert app.try_preview("citations", findings) == ""
+    assert app.try_preview("sentences", findings) == ""
+
+
+def test_every_tab_has_a_page() -> None:
+    assert set(app.INFO_PAGES) == set(app.INFO_RENDERERS)

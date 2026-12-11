@@ -533,10 +533,55 @@ def render_account() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Landing page
+# Landing page and information pages
 # ---------------------------------------------------------------------------
 
-EXAMPLE_FINDINGS = 3
+# Query-parameter value -> tab label, in the order the tabs appear.
+INFO_PAGES = {
+    "how": "How it works",
+    "pricing": "Pricing",
+    "faq": "Questions",
+    "about": "About",
+}
+# Examples on the landing page: key -> (title, description, step to open).
+TRY_CARDS = {
+    "citations": (
+        "Check the references",
+        "Citations with no reference, references you never cite, numbering gaps and "
+        "duplicates.",
+        "Report",
+    ),
+    "sentences": (
+        "Find sentences to fix",
+        "Overlong sentences, repeated words and undefined acronyms, quoted with their section.",
+        "Report",
+    ),
+    "rewrite": (
+        "See a suggested rewrite",
+        "Every change is marked, and you accept or reject it paragraph by paragraph.",
+        "Improve",
+    ),
+}
+_REPEATED_WORD_RE = re.compile(r"\b(\w+) \1\b", re.IGNORECASE)
+
+
+def render_nav(active: str | None = None) -> None:
+    """Brand, the information tabs and the account control, for pages with no document."""
+    links = "".join(
+        f'<a href="?page={page}" target="_self"'
+        f'{" class=active" if page == active else ""}>{escape(label)}</a>'
+        for page, label in INFO_PAGES.items()
+    )
+    with st.container(key="topbar"):
+        brand, account = st.columns([0.8, 0.2], vertical_alignment="center")
+        with brand:
+            st.html(
+                '<div class="nav">'
+                f'<a class="nav-home" href="./" target="_self">{brand_html()}</a>'
+                f'<nav class="nav-links">{links}</nav></div>'
+            )
+        with account:
+            render_account()
 
 
 @st.cache_data(show_spinner=False)
@@ -551,19 +596,81 @@ def sample_report() -> list | None:
     return build_findings(raw_text.strip(), report, check_math_definitions(check_text))
 
 
-def example_findings(findings: list, limit: int = EXAMPLE_FINDINGS) -> list:
-    """Pick a few findings to show: one per severity, preferring those with quoted text."""
-    chosen = []
-    for severity in SEVERITIES:
-        group = [finding for finding in findings if finding.severity == severity]
-        if group:
-            chosen.append(next((finding for finding in group if finding.quotes), group[0]))
-    for finding in findings:
-        if len(chosen) >= limit:
-            break
-        if finding not in chosen:
-            chosen.append(finding)
-    return sorted(chosen[:limit], key=lambda finding: SEVERITIES.index(finding.severity))
+def try_preview(key: str, findings: list) -> str:
+    """A short, escaped extract from the sample report for one example card."""
+    if key == "rewrite":
+        return diff_highlight(EXAMPLE_ORIGINAL, EXAMPLE_REWRITE)
+    if key == "citations":
+        finding = next((f for f in findings if f.category == "Citations"), None)
+        if finding is None:
+            return ""
+        return (
+            f'<span class="pill pill-{finding.severity}">'
+            f"{escape(SEVERITY_LABELS[finding.severity])}</span>"
+            f"<b>{escape(finding.title)}</b><br>{escape(finding.detail)}"
+        )
+    quoted = [f for f in findings if f.category == "Clarity" and f.quotes]
+    if not quoted:
+        return ""
+
+    def repeat_position(finding) -> int:
+        match = _REPEATED_WORD_RE.search(finding.quotes[0].text)
+        return match.start() if match else len(finding.quotes[0].text) + 1_000
+
+    # A repeated word near the start of its quote makes the clearest short example.
+    finding = min(quoted, key=repeat_position)
+    quote = _REPEATED_WORD_RE.sub(r"<mark>\g<0></mark>", escape(finding.quotes[0].text))
+    return f"<b>{escape(finding.title)}</b><br>{quote}"
+
+
+def open_example(step: str) -> None:
+    """Load the sample paper and go to a step (button callback)."""
+    if load_document(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes(), SAMPLE_NAME):
+        st.session_state.step_choice = step
+
+
+def render_try_cards() -> None:
+    """Three cards that each open the sample paper at the part they describe."""
+    findings = sample_report() or []
+    st.html(
+        '<div class="section-title centred" id="try">Try it on our sample paper</div>'
+        '<div class="section-text centred">A short LaTeX article on estuary mixing, written '
+        "with deliberate mistakes. Open any card to see the full report.</div>"
+    )
+    columns = st.columns(len(TRY_CARDS), gap="medium")
+    for column, (key, (title, text, step)) in zip(columns, TRY_CARDS.items(), strict=True):
+        with column, st.container(key=f"try_{key}"):
+            st.html(
+                f'<div class="try-head"><span>{escape(title)}</span>'
+                '<span class="try-arrow">&#8599;</span></div>'
+                f'<div class="try-text">{escape(text)}</div>'
+                f'<div class="try-preview">{try_preview(key, findings)}</div>'
+            )
+            st.button(
+                f"Open the example: {title}",
+                key=f"open_{key}",
+                on_click=open_example,
+                args=(step,),
+                disabled=not SAMPLE_PATH.exists(),
+            )
+
+
+def render_steps() -> None:
+    """The three steps of the flow as numbered cards."""
+    steps = [
+        ("Upload", "Add a PDF, Word or LaTeX file. The checks start straight away."),
+        ("Read the report", "Work through the findings, most serious first."),
+        ("Improve and download", "Ask for a rewrite if you want one, then download the report."),
+    ]
+    for index, (column, (title, text)) in enumerate(
+        zip(st.columns(3, gap="medium"), steps, strict=True), start=1
+    ):
+        with column:
+            st.html(
+                f'<div class="card"><div class="step-number">{index}</div>'
+                f'<div class="card-title">{escape(title)}</div>'
+                f'<div class="card-text">{escape(text)}</div></div>'
+            )
 
 
 def pack_lines(plans, price_of) -> list[str]:
@@ -581,29 +688,8 @@ def pack_lines(plans, price_of) -> list[str]:
     return lines
 
 
-def render_example_report() -> None:
-    """Show part of the report for the sample paper."""
-    findings = sample_report()
-    if not findings:
-        return
-    shown = example_findings(findings)
-    counts = count_by_severity(findings)
-
-    st.html('<div class="section-title">An example report</div>')
-    st.html(
-        '<div class="example-note">This is part of the report for our sample paper, a short '
-        "LaTeX article on estuary mixing written with deliberate mistakes. The full report "
-        f"lists {len(findings)} findings; {len(shown)} are shown here. To see all of it, "
-        "use the sample paper button above.</div>"
-    )
-    render_severity_counts(counts, key="counts_example")
-    for finding in shown:
-        render_finding(finding)
-
-
 def render_pricing() -> None:
     """Say what is free and what a rewrite costs."""
-    st.html('<div class="section-title">Pricing</div>')
     cards = [
         (
             "Free, with no account",
@@ -639,96 +725,203 @@ def render_pricing() -> None:
             )
 
 
-def render_landing() -> None:
-    """Explain the product and take the first upload."""
-    render_top_bar()
+PRIVACY_HTML = (
+    '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
+    "The checks run inside this app. Your file is held in memory for your session and is "
+    "not saved; closing the tab discards it.<br>"
+    "Text leaves the app only when you ask. A rewrite sends the part you choose to "
+    "OpenAI. Verifying references sends your reference list, and nothing else, to Crossref.</div>"
+)
 
-    pitch, upload = st.columns([0.56, 0.44], gap="large")
-    with pitch:
-        st.html(
-            '<div class="hero-title">Find the problems in your manuscript '
-            "before a reviewer does.</div>"
-            '<div class="hero-text">Upload a draft paper or thesis chapter. ScholarFix checks '
-            "your citations against your reference list, shows you the sentences that are hard "
-            "to read, and suggests clearer wording. The report is ready in seconds.</div>"
+
+def render_landing() -> None:
+    """Explain the product in one screen and take the first upload."""
+    render_nav()
+    st.html(
+        '<div class="hero">'
+        '<div class="hero-title"><span class="hero-accent">Find the problems</span> in your '
+        "manuscript before a reviewer does</div>"
+        '<div class="hero-text">Upload a draft paper or thesis chapter. ScholarFix checks your '
+        "citations against your reference list, points out the sentences that are hard to "
+        "read and, if you ask, suggests clearer wording.</div></div>"
+    )
+
+    with st.container(key="upload_card"):
+        uploaded_file = st.file_uploader(
+            "Upload your manuscript",
+            type=["pdf", "docx", "tex"],
+            help="PDF, Word (.docx) or LaTeX (.tex), up to 25 MB.",
+            label_visibility="collapsed",
         )
-    with upload:
-        with st.container(border=True):
-            uploaded_file = st.file_uploader(
-                "Upload your manuscript",
-                type=["pdf", "docx", "tex"],
-                help="PDF, Word (.docx) or LaTeX (.tex), up to 25 MB.",
-            )
-            st.caption(
-                "PDF, Word or LaTeX. The checks are free and need no account. "
-                "Nothing is saved; see the privacy note below."
-            )
-            try_sample = st.button(
-                "Or try it with a sample paper",
-                use_container_width=True,
-                disabled=not SAMPLE_PATH.exists(),
-            )
+        with st.container(key="upload_actions"):
+            sample, note = st.columns([0.42, 0.58], vertical_alignment="center")
+            with sample:
+                try_sample = st.button(
+                    "Try the sample paper",
+                    icon=":material/description:",
+                    disabled=not SAMPLE_PATH.exists(),
+                )
+            with note:
+                st.html(
+                    '<div class="upload-note">Free, with no account. '
+                    "Your file is not saved.</div>"
+                )
 
     if uploaded_file and load_document(uploaded_file.name, uploaded_file.getvalue()):
         st.rerun()
     if try_sample and load_document(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes(), SAMPLE_NAME):
         st.rerun()
 
-    st.html('<div class="section-title">What you get</div>')
-    cards = [
+    render_try_cards()
+    st.html('<div class="section-title centred">How it works</div>')
+    render_steps()
+    st.html(PRIVACY_HTML)
+
+
+def render_how_page() -> None:
+    """The steps, then what each check looks for and what the app does not do."""
+    st.html('<div class="page-title">How it works</div>')
+    render_steps()
+    checks = [
         (
-            "A citation and reference check",
-            "Citations with no reference, references you never cite, gaps in the numbering and "
-            "duplicate entries. You can also verify each reference against the published "
-            "record and check your journal's word limits.",
+            "Citations and references",
+            "Citations with no matching reference, references you never cite, gaps in the "
+            "numbering and duplicate entries. For LaTeX you can add your .bib file, and "
+            "ScholarFix matches each \\cite key against it and suggests the closest key "
+            "when one is mistyped.",
         ),
         (
-            "The sentences to fix first",
-            "Overlong sentences, repeated words and undefined acronyms, each quoted from your "
-            "text with the section it comes from, ordered by how much they matter.",
+            "Reference verification",
+            "On request, each reference is looked up in Crossref. You see DOIs that do not "
+            "exist, entries whose title, year or authors disagree with the published record, "
+            "and references that could not be found.",
         ),
         (
-            "Clearer wording on request",
-            "Choose a section and how much to change. Every change is marked, you decide "
-            "paragraph by paragraph, and you download the result with tracked changes. "
-            f"New accounts start with {FREE_TRIAL_WORDS:,} free words.",
+            "Journal requirements",
+            "Choose a typical profile or enter your journal's limits: words in the main text "
+            "and the abstract, required sections and citation style.",
+        ),
+        (
+            "Clarity",
+            "Sentences longer than 40 words, a word repeated twice in a row, and acronyms used "
+            "more than once without a definition. Each finding quotes your text and names the "
+            "section it comes from.",
+        ),
+        (
+            "Rewrites",
+            "Choose a section, the reader and how much to change. The changes are marked; you "
+            "accept or reject each paragraph and download a Word file with tracked changes.",
         ),
     ]
-    for column, (title, text) in zip(st.columns(3, gap="medium"), cards, strict=True):
-        with column:
-            st.html(
-                f'<div class="card"><div class="card-title">{escape(title)}</div>'
-                f'<div class="card-text">{escape(text)}</div></div>'
-            )
+    st.html('<div class="section-title">What the checks look for</div>')
+    for title, text in checks:
+        st.html(
+            f'<div class="card list-card"><div class="card-title">{escape(title)}</div>'
+            f'<div class="card-text">{escape(text)}</div></div>'
+        )
+    st.html(
+        '<div class="section-title">What it does not do</div>'
+        '<div class="section-text">ScholarFix checks the writing and the references. It does '
+        "not judge whether the science is correct, and it does not check for plagiarism. A "
+        "scanned PDF contains only images, so it cannot be read; use the Word or LaTeX "
+        "version instead.</div>"
+    )
 
-    render_example_report()
 
-    st.html('<div class="section-title">How it works</div>')
-    steps = [
-        ("Upload", "Add your manuscript. The checks start straight away."),
-        ("Read the report", "Work through the findings, most serious first."),
-        ("Improve and export", "Ask for a rewrite if you want one, then download the report."),
-    ]
-    for index, (column, (title, text)) in enumerate(
-        zip(st.columns(3, gap="medium"), steps, strict=True), start=1
-    ):
-        with column:
-            st.html(
-                f'<div class="card"><div class="step-number">{index}</div>'
-                f'<div class="card-title">{escape(title)}</div>'
-                f'<div class="card-text">{escape(text)}</div></div>'
-            )
-
+def render_pricing_page() -> None:
+    """What is free and what a rewrite costs."""
+    st.html(
+        '<div class="page-title">Pricing</div>'
+        '<div class="section-text">The checks are free. You pay only for rewrites, '
+        "by the word.</div>"
+    )
     render_pricing()
 
+
+FAQ = [
+    (
+        "Do I need an account?",
+        "No, for the checks, the report and the downloads. You need one only to ask for a "
+        "rewrite, because rewrites are counted against a word allowance.",
+    ),
+    (
+        "Which files can I upload?",
+        "PDF, Word (.docx) and LaTeX (.tex), up to 25 MB. LaTeX gives the most precise "
+        "citation checks. A scanned PDF cannot be read.",
+    ),
+    (
+        "Is my manuscript stored?",
+        "No. The file is held in memory for your session and discarded when you close the "
+        "tab or start a new document.",
+    ),
+    (
+        "Who sees my text?",
+        "Nobody, unless you ask for something that needs an outside service. A rewrite sends "
+        "the section you choose to OpenAI. Verifying references sends only your reference "
+        "list to Crossref.",
+    ),
+    (
+        "How are words counted for a rewrite?",
+        "By the words in the paragraphs that are rewritten. Very short passages such as "
+        "headings, and any paragraph that fails, are not charged. Your balance is shown "
+        "after each rewrite and in the account menu.",
+    ),
+    (
+        "Can it tell me whether my paper will be accepted?",
+        "No. It finds problems with citations, references and readability that reviewers often "
+        "notice. It does not assess the research itself.",
+    ),
+]
+
+
+def render_faq_page() -> None:
+    """Common questions, answered briefly."""
+    st.html('<div class="page-title">Questions</div>')
+    for question, answer in FAQ:
+        with st.expander(question):
+            st.write(answer)
+
+
+def render_about_page() -> None:
+    """What ScholarFix is for and how it handles manuscripts."""
     st.html(
-        '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
-        "The checks run inside this app. Your file is held in memory for your session and is "
-        "not saved; closing the tab discards it.<br>"
-        "Text leaves the app only when you ask. A rewrite sends the part you choose to "
-        "OpenAI. Verifying references sends your reference list, and nothing else, to Crossref."
-        "<br>ScholarFix is an automated check of the writing and references. It does not "
-        "judge whether the science is correct.</div>"
+        '<div class="page-title">About ScholarFix</div>'
+        '<div class="prose">'
+        "<p>Reviewers and editors notice small faults quickly: a citation with no entry in the "
+        "reference list, a reference cited nowhere, an abstract over the journal's limit, a "
+        "sentence that runs to eighty words. Each is easy to fix once found, and easy to miss "
+        "in a draft you have read many times.</p>"
+        "<p>ScholarFix finds them before you submit. It reads the manuscript as you wrote it, "
+        "in PDF, Word or LaTeX, and gives a report ordered by what matters most, with each "
+        "finding quoted from your text. When a passage needs more than a correction, it can "
+        "suggest clearer wording, with every change marked for you to accept or reject.</p>"
+        "<p>The checks run inside the app and are free. Your file is not saved. Text goes "
+        "to an outside service only when you ask for a rewrite or a reference lookup.</p>"
+        "<p>ScholarFix supports your own review and a colleague's. It does not replace "
+        "either.</p></div>"
+    )
+    if CONTACT_EMAIL:
+        address = escape(CONTACT_EMAIL)
+        st.html(
+            f'<div class="prose">Questions and suggestions are welcome at '
+            f'<a href="mailto:{address}">{address}</a>.</div>'
+        )
+
+
+INFO_RENDERERS = {
+    "how": render_how_page,
+    "pricing": render_pricing_page,
+    "faq": render_faq_page,
+    "about": render_about_page,
+}
+
+
+def render_info_page(page: str) -> None:
+    """One of the information pages, under the same navigation as the landing page."""
+    render_nav(active=page)
+    INFO_RENDERERS[page]()
+    st.html(
+        '<div class="page-cta"><a href="./" target="_self">Check a manuscript &rarr;</a></div>'
     )
 
 
@@ -1416,6 +1609,11 @@ def main() -> None:
 
     init_session_state()
     sync_account()
+
+    if page in INFO_PAGES:
+        render_info_page(page)
+        render_footer()
+        return
 
     if not st.session_state.raw_text:
         render_landing()

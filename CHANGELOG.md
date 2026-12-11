@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Redesigned the landing page: tabs for How it works, Pricing, Questions and About, a centred
+  headline, one large upload card, and three example cards that open the sample paper at the
+  part they describe. Added the About, How it works, Pricing and Questions pages.
 - Redesigned the workspace: a top bar with a new mark, the document name, and a three-step bar
   with full labels. The report opens with a one-line verdict, and the optional checks (BibTeX,
   references online, journal requirements) are cards that open in place.
