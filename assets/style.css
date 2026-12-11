@@ -92,6 +92,15 @@
   text-align: center;
 }
 
+h1.hero-title,
+h1.page-title,
+h1.doc-name,
+h2.section-title,
+h2.group-title {
+  padding: 0;
+  font-family: inherit;
+}
+
 .hero-title {
   color: #101828;
   font-size: 3.4rem;
@@ -129,7 +138,7 @@
 
 .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
   min-height: 9.5rem;
-  border: 1.5px dashed #c7d2fe;
+  border: 1.5px dashed #6366f1;
   border-radius: 16px;
   background: #f8faff;
 }
@@ -178,7 +187,7 @@
 }
 
 .upload-note {
-  color: #667085;
+  color: #596273;
   font-size: 0.86rem;
   line-height: 1.45;
   text-align: right;
@@ -423,7 +432,7 @@
 }
 
 .doc-meta {
-  color: #667085;
+  color: #596273;
   font-size: 0.9rem;
   margin-top: 0.15rem;
 }
@@ -474,13 +483,24 @@
 .finding-medium { border-left-color: #f79009; }
 .finding-low { border-left-color: #2e90fa; }
 
+.finding-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+}
+
+.finding-head .pill {
+  margin: 0;
+}
+
 .finding-title {
   color: #101828;
   font-weight: 700;
 }
 
 .finding-category {
-  margin-left: 0.5rem;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
   background: #f2f4f7;
@@ -508,7 +528,7 @@
 .finding-location {
   display: block;
   margin-top: 0.2rem;
-  color: #667085;
+  color: #596273;
   font-size: 0.78rem;
   font-style: normal;
 }
@@ -557,13 +577,13 @@
 }
 
 .note {
-  color: #667085;
+  color: #596273;
   font-size: 0.86rem;
 }
 
 footer {
   margin-top: 3rem;
-  color: #98a2b3;
+  color: #596273;
   font-size: 0.82rem;
   text-align: center;
 }
@@ -638,7 +658,7 @@ footer {
 
 .tool-status {
   margin: 0.5rem 0 0.1rem;
-  color: #667085;
+  color: #596273;
   font-size: 0.8rem;
   font-weight: 600;
 }
@@ -749,4 +769,107 @@ footer {
 .stApp:has(.nav) [data-testid="stExpander"] details {
   border-radius: 12px;
   background: #ffffff;
+}
+
+/* Keyboard focus: one clear ring on every control and link. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+summary:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+/* The example cards are buttons made invisible; the ring goes on the card instead. */
+[class*="st-key-try_"]:has(button:focus-visible) {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 3px;
+}
+
+[class*="st-key-try_"] button:focus-visible {
+  outline: none;
+}
+
+.hero-title,
+.page-title,
+.doc-name,
+.section-title,
+.group-title {
+  line-height: 1.2;
+}
+
+.page-title {
+  line-height: 1.1;
+}
+
+/* Report: a note on the sample paper, feedback under each finding, the all-clear panel. */
+.sample-note {
+  margin: 0.6rem 0 0.2rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #1e2a78;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+[class*="st-key-fb_"] {
+  margin: -0.55rem 0 0.9rem;
+}
+
+[class*="st-key-fb_"] [data-testid="stHorizontalBlock"] {
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+}
+
+[class*="st-key-fb_"] [data-testid="stColumn"] {
+  min-width: 0 !important;
+}
+
+[class*="st-key-fb_"] button {
+  min-height: 1.9rem;
+  padding: 0.1rem 0.5rem;
+  color: #344054;
+}
+
+[class*="st-key-fb_"] button p {
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.fb-prompt {
+  color: #596273;
+  font-size: 0.82rem;
+}
+
+.next-doc {
+  margin: 1.6rem 0 0.5rem;
+  color: #475467;
+  font-size: 0.9rem;
+}
+
+.all-clear {
+  margin: 0.9rem 0;
+}
+
+@media (forced-colors: active) {
+  .hero-accent {
+    background: none;
+    color: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [class*="st-key-try_"] {
+    transition: none;
+  }
+
+  [class*="st-key-try_"]:hover,
+  [class*="st-key-try_"]:has(button:focus-visible) {
+    transform: none;
+  }
 }

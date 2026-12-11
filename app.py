@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import logging
 import re
 from datetime import datetime
@@ -49,6 +50,7 @@ from feedback.reference_checker import (
     verify_references,
 )
 from feedback.rewrite import (
+    RewriteItem,
     final_text,
     limit_passages,
     plan_latex_passages,
@@ -82,6 +84,32 @@ LEGAL_PAGES = {
     "terms": ("Terms of use", "terms.md"),
 }
 CONTACT_MARKER = "{{CONTACT}}"
+
+# Limits on what is read from an upload. Streamlit refuses files over 25 MB itself; the check
+# here also covers a file that arrives some other way.
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MIN_DOCUMENT_WORDS = 20
+MAX_DOCUMENT_CHARS = 2_000_000
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+# What to tell the author when a service the app relies on does not respond.
+SERVICE_MESSAGES = {
+    "crossref": (
+        "We could not reach Crossref just now, so the references were not checked online. "
+        "Your report is unchanged. Try again in a minute; it does not stop you using the rest "
+        "of the report."
+    ),
+    "rewrite": (
+        "Rewriting is not available just now, so no rewrite was made. Check your balance in "
+        "the account menu before you try again in a few minutes. The report and its downloads "
+        "still work."
+    ),
+    "accounts": (
+        "We could not reach the account service, so your word balance is not available. "
+        "Try again in a minute. The report and its downloads do not need an account."
+    ),
+}
 
 STEPS = ["Report", "Improve", "Export"]
 STEP_LABELS = {
@@ -131,6 +159,9 @@ def init_session_state() -> None:
     """Initialise Streamlit session state keys."""
     defaults = {
         "file_name": None,
+        "file_type": "",
+        "failed_upload": None,
+        "finding_feedback": {},
         "raw_text": "",
         "check_text": "",
         "math_issues": [],
@@ -184,43 +215,114 @@ def refresh_findings() -> None:
     )
 
 
+def upload_problem(kind: str, name: str, detail: int = 0) -> tuple[str, str]:
+    """What to tell the author when a file cannot be checked: ``(level, message)``.
+
+    Each message says what happened and what to do next.
+    """
+    if kind == "too_large":
+        return "error", (
+            f"{name} is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB, which is more than "
+            "we can read. Save a smaller copy, for example without the figures, or upload one "
+            "chapter at a time."
+        )
+    if kind == "too_long":
+        return "error", (
+            f"{name} holds about {detail:,} words, more than we can check in one go. "
+            "Upload one chapter or section at a time."
+        )
+    if kind == "scanned":
+        return "warning", (
+            f"We found no text in {name}. A PDF made from scanned pages holds only pictures of "
+            "text, which we cannot read. Upload the Word or LaTeX version, or run the scan "
+            "through text recognition (OCR) first."
+        )
+    if kind == "empty":
+        return "warning", (
+            f"We found no text in {name}. Check that you chose the right file, and that the "
+            "text is in the body of the document and not in images or text boxes."
+        )
+    if kind == "short":
+        return "warning", (
+            f"We found only {detail} words in {name}, too few to check. If this is part of a "
+            "longer document, upload the whole manuscript."
+        )
+    return "error", (
+        f"We could not open {name}. The file may be damaged, password-protected or saved in "
+        "a different format from its extension. Check that it opens on your computer, then "
+        "try again, or upload a Word or LaTeX version."
+    )
+
+
+def show_upload_problem(kind: str, name: str, detail: int = 0) -> None:
+    """Show :func:`upload_problem` as an error or a warning."""
+    level, message = upload_problem(kind, name, detail)
+    (st.error if level == "error" else st.warning)(message)
+
+
 def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     """Extract and check a document. Returns ``False`` if it could not be read."""
-    try:
-        raw_text, check_text = extract_document(name, data)
-    except Exception:
-        LOGGER.exception("File extraction failed for %s", name)
-        st.error(
-            f"We could not read {name}. Check that the file opens on your computer, "
-            "or try the Word or LaTeX version of the manuscript."
-        )
+    failed = st.session_state.failed_upload
+    if failed and failed[0] == (name, len(data)):
+        # The same file is still in the uploader; say the same thing without reading it again.
+        show_upload_problem(*failed[1:])
         return False
 
-    raw_text = raw_text.strip()
-    if not raw_text:
-        st.warning(
-            f"We found no text in {name}. A scanned PDF contains only images; "
-            "upload the Word or LaTeX version instead."
-        )
+    def fail(kind: str, detail: int = 0) -> bool:
+        st.session_state.failed_upload = ((name, len(data)), kind, name, detail)
+        show_upload_problem(kind, name, detail)
         return False
 
-    st.session_state.file_name = label or name
-    st.session_state.raw_text = raw_text
-    st.session_state.check_text = check_text
-    st.session_state.math_issues = check_math_definitions(check_text)
-    st.session_state.bib_name = None
-    st.session_state.bib_text = ""
-    st.session_state.reference_results = []
-    st.session_state.is_latex = Path(name).suffix.lower() == ".tex"
-    st.session_state.rewrite_items = []
-    st.session_state.rewrite_accepted = []
-    st.session_state.rewrite_section = ""
-    st.session_state.rewrite_note = ""
-    st.session_state.last_step = STEPS[0]
-    st.session_state.pop("step_choice", None)
-    st.session_state.open_tool = None
-    refresh_findings()
-    return True
+    if len(data) > MAX_UPLOAD_BYTES:
+        return fail("too_large")
+
+    problem: tuple[str, int] | None = None
+    with st.status(f"Reading {label or name}", expanded=True) as status:
+        st.write("Extracting the text...")
+        try:
+            raw_text, check_text = extract_document(name, data)
+        except Exception:
+            LOGGER.exception("File extraction failed for %s", name)
+            raw_text = check_text = ""
+            problem = ("unreadable", 0)
+        raw_text = raw_text.strip()
+        words = len(raw_text.split())
+        if problem:
+            pass
+        elif not raw_text:
+            problem = ("scanned" if Path(name).suffix.lower() == ".pdf" else "empty", 0)
+        elif words < MIN_DOCUMENT_WORDS:
+            problem = ("short", words)
+        elif len(raw_text) > MAX_DOCUMENT_CHARS:
+            problem = ("too_long", words)
+
+        if problem:
+            status.update(label="This file could not be checked", state="error", expanded=False)
+        else:
+            st.write("Checking citations, references and sentences...")
+            st.session_state.failed_upload = None
+            st.session_state.file_name = label or name
+            st.session_state.file_type = Path(name).suffix.lower().lstrip(".")
+            st.session_state.raw_text = raw_text
+            st.session_state.check_text = check_text
+            st.session_state.math_issues = check_math_definitions(check_text)
+            st.session_state.bib_name = None
+            st.session_state.bib_text = ""
+            st.session_state.reference_results = []
+            st.session_state.is_latex = Path(name).suffix.lower() == ".tex"
+            st.session_state.rewrite_items = []
+            st.session_state.rewrite_accepted = []
+            st.session_state.rewrite_section = ""
+            st.session_state.rewrite_note = ""
+            st.session_state.last_step = STEPS[0]
+            st.session_state.pop("step_choice", None)
+            st.session_state.open_tool = None
+            # Feedback belongs to the report it was given on.
+            st.session_state.finding_feedback = {}
+            refresh_findings()
+            status.update(label="Report ready", state="complete", expanded=False)
+
+    return fail(*problem) if problem else True
 
 
 def reset_document() -> None:
@@ -228,6 +330,11 @@ def reset_document() -> None:
     st.session_state.file_name = None
     st.session_state.raw_text = ""
     st.session_state.check_text = ""
+
+
+def is_sample() -> bool:
+    """Whether the document on screen is the bundled sample paper."""
+    return st.session_state.file_name == SAMPLE_NAME
 
 
 def go_to(step: str) -> None:
@@ -633,9 +740,10 @@ def render_try_cards() -> None:
     """Three cards that each open the sample paper at the part they describe."""
     findings = sample_report() or []
     st.html(
-        '<div class="section-title centred" id="try">Try it on our sample paper</div>'
-        '<div class="section-text centred">A short LaTeX article on estuary mixing, written '
-        "with deliberate mistakes. Open any card to see the full report.</div>"
+        '<h2 class="section-title centred" id="try">Try it on our sample paper</h2>'
+        '<div class="section-text centred">A short synthetic LaTeX article on estuary mixing, '
+        "written with deliberate mistakes; the study and its references are invented. Open any "
+        "card to see the full report.</div>"
     )
     columns = st.columns(len(TRY_CARDS), gap="medium")
     for column, (key, (title, text, step)) in zip(columns, TRY_CARDS.items(), strict=True):
@@ -703,7 +811,8 @@ def render_pricing() -> None:
             [
                 "A rewrite needs an account. Each word rewritten uses one word of your "
                 f"allowance. New accounts get {FREE_TRIAL_WORDS:,} words free. More words come "
-                "as one-off word packs; there is no subscription."
+                "as one-off word packs; there is no subscription. Payment is handled by Stripe, "
+                "and ScholarFix does not see your card details."
             ],
         ),
     ]
@@ -715,6 +824,8 @@ def render_pricing() -> None:
     )
     if packs:
         cards.append(("Word packs", packs))
+    else:
+        cards.append(("Word packs", ["Word packs are not on sale yet."]))
 
     for column, (title, lines) in zip(st.columns(len(cards), gap="medium"), cards, strict=True):
         body = "<br>".join(escape(line) for line in lines)
@@ -739,8 +850,8 @@ def render_landing() -> None:
     render_nav()
     st.html(
         '<div class="hero">'
-        '<div class="hero-title"><span class="hero-accent">Find the problems</span> in your '
-        "manuscript before a reviewer does</div>"
+        '<h1 class="hero-title"><span class="hero-accent">Find the problems</span> in your '
+        "manuscript before a reviewer does</h1>"
         '<div class="hero-text">Upload a draft paper or thesis chapter. ScholarFix checks your '
         "citations against your reference list, points out the sentences that are hard to "
         "read and, if you ask, suggests clearer wording.</div></div>"
@@ -773,14 +884,14 @@ def render_landing() -> None:
         st.rerun()
 
     render_try_cards()
-    st.html('<div class="section-title centred">How it works</div>')
+    st.html('<h2 class="section-title centred">How it works</h2>')
     render_steps()
     st.html(PRIVACY_HTML)
 
 
 def render_how_page() -> None:
     """The steps, then what each check looks for and what the app does not do."""
-    st.html('<div class="page-title">How it works</div>')
+    st.html('<h1 class="page-title">How it works</h1>')
     render_steps()
     checks = [
         (
@@ -802,10 +913,11 @@ def render_how_page() -> None:
             "and the abstract, required sections and citation style.",
         ),
         (
-            "Clarity",
-            "Sentences longer than 40 words, a word repeated twice in a row, and acronyms used "
-            "more than once without a definition. Each finding quotes your text and names the "
-            "section it comes from.",
+            "Clarity and structure",
+            "Sentences longer than 40 words, a word repeated twice in a row, acronyms used "
+            "more than once without a definition, an abstract over 300 words, and mathematics "
+            "with no defining words such as \u201cwhere\u201d or \u201clet\u201d. Findings "
+            "about sentences quote your text and name the section it comes from.",
         ),
         (
             "Rewrites",
@@ -813,25 +925,26 @@ def render_how_page() -> None:
             "accept or reject each paragraph and download a Word file with tracked changes.",
         ),
     ]
-    st.html('<div class="section-title">What the checks look for</div>')
+    st.html('<h2 class="section-title">What the checks look for</h2>')
     for title, text in checks:
         st.html(
             f'<div class="card list-card"><div class="card-title">{escape(title)}</div>'
             f'<div class="card-text">{escape(text)}</div></div>'
         )
     st.html(
-        '<div class="section-title">What it does not do</div>'
+        '<h2 class="section-title">What it does not do</h2>'
         '<div class="section-text">ScholarFix checks the writing and the references. It does '
         "not judge whether the science is correct, and it does not check for plagiarism. A "
         "scanned PDF contains only images, so it cannot be read; use the Word or LaTeX "
-        "version instead.</div>"
+        "version instead. Text taken from a two-column PDF can come out in the wrong order, "
+        "so a Word or LaTeX file gives more reliable findings.</div>"
     )
 
 
 def render_pricing_page() -> None:
     """What is free and what a rewrite costs."""
     st.html(
-        '<div class="page-title">Pricing</div>'
+        '<h1 class="page-title">Pricing</h1>'
         '<div class="section-text">The checks are free. You pay only for rewrites, '
         "by the word.</div>"
     )
@@ -847,7 +960,8 @@ FAQ = [
     (
         "Which files can I upload?",
         "PDF, Word (.docx) and LaTeX (.tex), up to 25 MB. LaTeX gives the most precise "
-        "citation checks. A scanned PDF cannot be read.",
+        "citation checks. A scanned PDF cannot be read, and text from a two-column PDF can "
+        "come out in the wrong order.",
     ),
     (
         "Is my manuscript stored?",
@@ -856,9 +970,10 @@ FAQ = [
     ),
     (
         "Who sees my text?",
-        "Nobody, unless you ask for something that needs an outside service. A rewrite sends "
-        "the section you choose to OpenAI. Verifying references sends only your reference "
-        "list to Crossref.",
+        "The app runs on a hosting service, and the checks run there. Text goes to a further "
+        "service only when you ask. A rewrite sends the section you choose to OpenAI. "
+        "Verifying references sends only your reference list to Crossref. Both have their own "
+        "terms; see the privacy notice linked below.",
     ),
     (
         "How are words counted for a rewrite?",
@@ -876,7 +991,7 @@ FAQ = [
 
 def render_faq_page() -> None:
     """Common questions, answered briefly."""
-    st.html('<div class="page-title">Questions</div>')
+    st.html('<h1 class="page-title">Questions</h1>')
     for question, answer in FAQ:
         with st.expander(question):
             st.write(answer)
@@ -885,7 +1000,7 @@ def render_faq_page() -> None:
 def render_about_page() -> None:
     """What ScholarFix is for and how it handles manuscripts."""
     st.html(
-        '<div class="page-title">About ScholarFix</div>'
+        '<h1 class="page-title">About ScholarFix</h1>'
         '<div class="prose">'
         "<p>Reviewers and editors notice small faults quickly: a citation with no entry in the "
         "reference list, a reference cited nowhere, an abstract over the journal's limit, a "
@@ -935,11 +1050,17 @@ def render_workspace_header() -> str:
     render_top_bar(new_document=True)
     metrics = readability_metrics(st.session_state.raw_text)
     st.html(
-        f'<div class="doc-name">{escape(st.session_state.file_name)}</div>'
+        f'<h1 class="doc-name">{escape(st.session_state.file_name)}</h1>'
         f'<div class="doc-meta">{metrics["words"]:,} words &middot; '
         f'{metrics["sentences"]:,} sentences &middot; '
         f'{metrics["avg_sentence_len"]} words per sentence on average</div>'
     )
+    if is_sample():
+        st.html(
+            '<div class="sample-note"><b>This is our synthetic sample paper.</b> It was written '
+            "with deliberate mistakes so that you can see a full report; the study and its "
+            "references are invented.</div>"
+        )
 
     step = st.session_state.get("step_choice") or st.session_state.last_step
     if step not in STEPS:
@@ -961,28 +1082,94 @@ def render_workspace_header() -> str:
     return step
 
 
+def finding_key(finding) -> str:
+    """A short, stable key for a finding: a hash of its severity, category and title."""
+    text = "\x1f".join((finding.severity, finding.category, finding.title))
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+
+
+def record_finding_feedback(finding, useful: bool) -> None:
+    """Remember whether the author found a finding useful (button callback).
+
+    For now the choice is only held in the session, under ``finding_feedback``.
+    """
+    st.session_state.setdefault("finding_feedback", {})[finding_key(finding)] = bool(useful)
+
+
+def clear_finding_feedback(finding) -> None:
+    """Take back a choice made with :func:`record_finding_feedback` (button callback)."""
+    st.session_state.setdefault("finding_feedback", {}).pop(finding_key(finding), None)
+
+
 def render_finding(finding) -> None:
-    """Render one finding as a card."""
+    """Render one finding as a card. The severity is written out as well as coloured."""
+    label = SEVERITY_LABELS[finding.severity]
     parts = [
         f'<div class="finding finding-{finding.severity}">',
-        f'<span class="finding-title">{escape(finding.title)}</span>',
-        f'<span class="finding-category">{escape(finding.category)}</span>',
+        f'<div class="finding-head"><span class="pill pill-{finding.severity}">'
+        f"{escape(label)}</span>"
+        f'<span class="finding-category">{escape(finding.category)}</span></div>',
+        f'<div class="finding-title">{escape(finding.title)}</div>',
     ]
     if finding.detail:
         parts.append(f'<div class="finding-detail">{escape(finding.detail)}</div>')
     for quote in finding.quotes:
-        location = (
-            f'<span class="finding-location">{escape(quote.location)}</span>'
-            if quote.location
-            else ""
+        where = quote.location or "section not identified"
+        parts.append(
+            f'<div class="finding-quote">{escape(quote.text)}'
+            f'<span class="finding-location">Where: {escape(where)}</span></div>'
         )
-        parts.append(f'<div class="finding-quote">{escape(quote.text)}{location}</div>')
     if finding.suggestion:
         parts.append(
             f'<div class="finding-action"><b>What to do:</b> {escape(finding.suggestion)}</div>'
         )
     parts.append("</div>")
     st.html("".join(parts))
+
+
+def render_finding_feedback(finding, widget_key: str) -> None:
+    """A small control under a finding: was it useful, or not right?"""
+    choice = st.session_state.get("finding_feedback", {}).get(finding_key(finding))
+    with st.container(key=f"fb_{widget_key}"):
+        if choice is None:
+            prompt, useful_col, wrong_col = st.columns(
+                [0.46, 0.24, 0.3], vertical_alignment="center"
+            )
+            with prompt:
+                st.html('<div class="fb-prompt">Was this finding useful?</div>')
+            with useful_col:
+                st.button(
+                    "Useful",
+                    key=f"useful_{widget_key}",
+                    type="tertiary",
+                    icon=":material/thumb_up:",
+                    help="Tell us this finding helped",
+                    on_click=record_finding_feedback,
+                    args=(finding, True),
+                )
+            with wrong_col:
+                st.button(
+                    "Not right",
+                    key=f"wrong_{widget_key}",
+                    type="tertiary",
+                    icon=":material/thumb_down:",
+                    help="Tell us this finding is wrong or not relevant",
+                    on_click=record_finding_feedback,
+                    args=(finding, False),
+                )
+            return
+        text = "Thanks, noted as useful." if choice else "Thanks, noted as not right."
+        note, undo = st.columns([0.62, 0.38], vertical_alignment="center")
+        with note:
+            st.html(f'<div class="fb-prompt">{text}</div>')
+        with undo:
+            st.button(
+                "Change",
+                key=f"undo_{widget_key}",
+                type="tertiary",
+                on_click=clear_finding_feedback,
+                args=(finding,),
+            )
 
 
 def render_bib_control() -> None:
@@ -1127,7 +1314,7 @@ def render_reference_control() -> None:
     )
     progress.empty()
     if results and all(result.status == REFERENCE_ERROR for result in results):
-        st.error("We could not reach Crossref just now. Please try again in a moment.")
+        st.error(SERVICE_MESSAGES["crossref"])
         if DEV_MODE:
             st.caption(f"Developer detail: {results[0].detail}")
         return
@@ -1149,8 +1336,9 @@ def verdict(counts: dict[str, int]) -> tuple[str, str]:
             f"{'point is' if other == 1 else 'points are'} worth a look."
         )
     return "clear", (
-        "No issues found. The checks cover citations, references, sentence length, repeated "
-        "words and acronyms; a careful read is still worth your time."
+        "No issues found. The checks cover citations, references, abstract length, sentence "
+        "length, repeated words, acronyms and undefined notation; a careful read is still "
+        "worth your time."
     )
 
 
@@ -1208,7 +1396,7 @@ def render_extra_checks() -> None:
     if st.session_state.open_tool not in {check[0] for check in checks}:
         st.session_state.open_tool = None
 
-    st.html('<div class="group-title">More checks</div>')
+    st.html('<h2 class="group-title">More checks</h2>')
     for column, (key, title, text, status, action) in zip(
         st.columns(len(checks), gap="small"), checks, strict=True
     ):
@@ -1231,6 +1419,77 @@ def render_extra_checks() -> None:
             renderers[st.session_state.open_tool]()
 
 
+def checks_overview(state, metrics: dict) -> list[tuple[str, str, bool]]:
+    """What was checked, as ``(name, result, was_run)``, for the "What we checked" panel."""
+    count = metrics["sentences"]
+    sentences = f"{count:,} {'sentence' if count == 1 else 'sentences'}"
+    if state.citation_summary:
+        citations = " ".join(state.citation_summary)
+    else:
+        citations = (
+            "No citations or reference list were found in the text, so there was nothing to "
+            "match. If the manuscript has them, check the extracted text below."
+        )
+    rows = [
+        ("Citations and references", citations, True),
+        (
+            "Writing",
+            f"{sentences} read for length, repeated words and acronyms with no definition; the "
+            "abstract was checked against a 300-word limit.",
+            True,
+        ),
+        (
+            "Notation",
+            "Mathematical symbols were checked for defining words such as \u201cwhere\u201d.",
+            True,
+        ),
+    ]
+    if state.is_latex:
+        rows.append(
+            (
+                "Your BibTeX file",
+                f"Every cited key was checked against {state.bib_name}."
+                if state.bib_name
+                else "Not run. Add the .bib file under More checks to match each cited key.",
+                bool(state.bib_name),
+            )
+        )
+    results = state.reference_results
+    if results:
+        confirmed = sum(result.status == REFERENCE_CONFIRMED for result in results)
+        rows.append(
+            ("References online", f"{confirmed} of {len(results)} found in Crossref.", True)
+        )
+    else:
+        rows.append(
+            (
+                "References online",
+                "Not run. This looks each reference up in Crossref, and only if you ask.",
+                False,
+            )
+        )
+    requirements = current_journal_requirements()
+    rows.append(
+        (
+            "Journal requirements",
+            f"Checked against {requirements.name or 'the limits you entered'}."
+            if requirements
+            else "Not run. Enter your journal's limits under More checks.",
+            bool(requirements),
+        )
+    )
+    return rows
+
+
+def render_checks_overview(open_by_default: bool) -> None:
+    """The "What we checked" panel: each check, whether it ran and what it covered."""
+    metrics = readability_metrics(st.session_state.raw_text)
+    with st.expander("What we checked", expanded=open_by_default):
+        for name, result, was_run in checks_overview(st.session_state, metrics):
+            status = "Done" if was_run else "Not run"
+            st.markdown(f"**{name}** ({status}). {result}")
+
+
 def render_report_step() -> None:
     """Render the verdict, the optional checks and the prioritised findings."""
     findings = st.session_state.findings
@@ -1238,26 +1497,42 @@ def render_report_step() -> None:
 
     tone, text = verdict(counts)
     st.html(f'<div class="verdict verdict-{tone}">{escape(text)}</div>')
+    if st.session_state.file_type == "pdf":
+        st.caption(
+            "This file is a PDF. Text taken from a PDF, especially one with two columns, can "
+            "come out in the wrong order, which makes findings about sentences less reliable. "
+            "Open \u201cSee the text we read\u201d at the bottom to check, or upload the Word or "
+            "LaTeX version."
+        )
     render_severity_counts(counts, key="counts_report")
     render_extra_checks()
 
+    if not findings:
+        st.html(
+            '<div class="all-clear"><b>No findings.</b> Every check that ran found nothing to '
+            "report. \u201cWhat we checked\u201d below lists what was covered, and what was not "
+            "run.</div>"
+        )
+
+    seen: dict[str, int] = {}
     for severity in SEVERITIES:
         group = [finding for finding in findings if finding.severity == severity]
         if not group:
             continue
-        st.html(f'<div class="group-title">{escape(SEVERITY_LABELS[severity])}</div>')
+        st.html(f'<h2 class="group-title">{escape(SEVERITY_LABELS[severity])}</h2>')
         for finding in group:
+            key = finding_key(finding)
+            seen[key] = seen.get(key, 0) + 1
             render_finding(finding)
+            render_finding_feedback(finding, f"{key}_{seen[key]}")
 
-    st.html('<div class="group-title">Details</div>')
-    if st.session_state.citation_summary:
-        with st.expander("What we checked"):
-            for line in st.session_state.citation_summary:
-                st.write(line)
+    st.html('<h2 class="group-title">Details</h2>')
+    render_checks_overview(open_by_default=not findings)
     with st.expander("See the text we read from your document"):
         st.caption(
-            "If this does not look like your manuscript, the file did not convert cleanly "
-            "and the findings above may be unreliable."
+            "The start of the text the checks read (the first 6,000 characters). If it does "
+            "not look like your manuscript, the file did not convert cleanly and the findings "
+            "above may be unreliable."
         )
         st.text_area(
             "Extracted text",
@@ -1430,7 +1705,7 @@ def render_rewrite_review() -> None:
 def render_improve_step() -> None:
     """Render rewrite controls and the paragraph-by-paragraph review."""
     st.html(
-        '<div class="group-title">Ask for clearer wording</div>'
+        '<h2 class="group-title">Ask for clearer wording</h2>'
         '<div class="note">Choose a part of the manuscript and how far the rewrite may go. '
         "It is rewritten paragraph by paragraph, and you decide which rewrites to use.</div>"
     )
@@ -1447,10 +1722,20 @@ def render_improve_step() -> None:
         st.html(
             '<div class="cta"><b>Sign in to ask for a rewrite.</b> New accounts start with '
             f"{FREE_TRIAL_WORDS:,} free words. "
-            "Signing in reloads the page, so you will need to upload your manuscript again.</div>"
+            "Signing in reloads the page, so you will need to upload your manuscript again. "
+            "You can download the report without an account.</div>"
         )
-        if st.button("Sign in to continue", type="primary"):
-            start_sign_in()
+        sign_in_col, skip_col, _ = st.columns([0.3, 0.3, 0.4])
+        with sign_in_col:
+            if st.button("Sign in to continue", type="primary", use_container_width=True):
+                start_sign_in()
+        with skip_col:
+            st.button(
+                "Go to the downloads",
+                on_click=go_to,
+                args=(STEPS[2],),
+                use_container_width=True,
+            )
         return
 
     choices = rewrite_choices()
@@ -1465,6 +1750,23 @@ def render_improve_step() -> None:
         "How much should we change?", options=list(REWRITE_AMOUNTS), value="Moderate"
     )
     st.caption(REWRITE_AMOUNTS[amount][1])
+
+    try:
+        balance = account_store().balance(current_email())
+    except Exception:
+        LOGGER.exception("Could not read the word balance")
+        st.error(SERVICE_MESSAGES["accounts"])
+        return
+    needed = len(choices[part].split())
+    st.caption(
+        f"This part has about {needed:,} words, and you have {balance:,} words left. "
+        "A rewrite uses one word for each word it rewrites."
+    )
+    if needed > balance:
+        st.warning(
+            "You may not have enough words for the whole of this part. Choose a shorter part, "
+            "or add words from the account menu at the top right."
+        )
 
     run = st.button("Suggest a rewrite", type="primary")
     notes = ["This sends the chosen part to OpenAI. Nothing else leaves the app."]
@@ -1481,12 +1783,57 @@ def render_improve_step() -> None:
     st.caption(" ".join(notes))
 
     if run:
-        run_rewrite(part, choices[part], tone, audience, amount)
+        try:
+            run_rewrite(part, choices[part], tone, audience, amount)
+        except Exception:
+            LOGGER.exception("The rewrite failed")
+            st.error(SERVICE_MESSAGES["rewrite"])
     if st.session_state.rewrite_items:
         render_rewrite_review()
 
 
+def render_example_download(stem: str) -> None:
+    """For the sample paper: the Word file a rewrite produces, built from the worked example."""
+    example = [RewriteItem(EXAMPLE_ORIGINAL, EXAMPLE_REWRITE)]
+    docx = build_download(
+        generate_tracked_changes_docx, f"{SAMPLE_NAME}: example rewrite", example, [True]
+    )
+    if docx is None:
+        return
+    st.caption(
+        "To see what a rewrite gives you, download an example. It holds one sentence from the "
+        "sample paper with a suggested rewrite as tracked changes. We wrote the rewrite for "
+        "this example; no AI service was used."
+    )
+    st.download_button(
+        "Download an example (Word)",
+        docx,
+        file_name=f"{stem}_example_tracked_changes.docx",
+        mime=DOCX_MIME,
+        use_container_width=True,
+    )
+
+
+def build_download(builder, *args) -> bytes | None:
+    """Build a downloadable file, or return ``None`` and log the failure."""
+    try:
+        return builder(*args)
+    except Exception:
+        LOGGER.exception("Could not build %s", getattr(builder, "__name__", "a download"))
+        return None
+
+
 def render_export_step() -> None:
+    """The downloads, then a way to start again with another manuscript."""
+    render_export_cards()
+    st.html(
+        '<div class="next-doc">Finished with this one? Nothing is kept, so download what you '
+        "need first.</div>"
+    )
+    st.button("Check another manuscript", on_click=reset_document)
+
+
+def render_export_cards() -> None:
     """Render the report and rewrite downloads."""
     findings = st.session_state.findings
     summary = st.session_state.citation_summary
@@ -1510,14 +1857,21 @@ def render_export_step() -> None:
         if rewrite_text:
             include_rewrite = st.checkbox("Include the rewritten section", value=False)
         report_rewrite = rewrite_text if include_rewrite else None
-        st.download_button(
-            "Download the report (PDF)",
-            generate_report_pdf(name, findings, summary, report_rewrite),
-            file_name=f"{stem}_scholarfix_report.pdf",
-            mime="application/pdf",
-            type="primary",
-            use_container_width=True,
-        )
+        pdf = build_download(generate_report_pdf, name, findings, summary, report_rewrite)
+        if pdf is None:
+            st.error(
+                "We could not build the PDF. The Markdown version below has the same content; "
+                "if that does not help, try again after reloading the page."
+            )
+        else:
+            st.download_button(
+                "Download the report (PDF)",
+                pdf,
+                file_name=f"{stem}_scholarfix_report.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+            )
         st.download_button(
             "Or download it as Markdown",
             generate_markdown_report(name, findings, summary, report_rewrite),
@@ -1530,14 +1884,16 @@ def render_export_step() -> None:
         if not rewrite_text:
             st.html(
                 '<div class="tool-title">Your rewrite</div>'
-                '<div class="tool-text">Ask for a rewrite in step 2. You can then download it '
-                "as a Word document with tracked changes and accept or reject each change in "
-                "Word.</div>"
+                '<div class="tool-text">Ask for a rewrite in step 2 (this needs an account). '
+                "You can then download it as a Word document with tracked changes and accept or "
+                "reject each change in Word.</div>"
                 '<div class="tool-status">No rewrite yet</div>'
             )
             st.button(
                 "Go to step 2", on_click=go_to, args=(STEPS[1],), use_container_width=True
             )
+            if is_sample():
+                render_example_download(stem)
             return
 
         section = st.session_state.rewrite_section
@@ -1552,14 +1908,21 @@ def render_export_step() -> None:
             f'{"paragraph" if used == 1 else "paragraphs"} in use &middot; '
             "change your choices in step 2</div>"
         )
-        st.download_button(
-            "Download with tracked changes (Word)",
-            generate_tracked_changes_docx(f"{name}: {section}", items, accepted),
-            file_name=f"{section_stem}_tracked_changes.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            type="primary",
-            use_container_width=True,
-        )
+        docx = build_download(generate_tracked_changes_docx, f"{name}: {section}", items, accepted)
+        if docx is None:
+            st.error(
+                "We could not build the Word file. The revised text below has the same "
+                "changes; try the Word file again after reloading the page."
+            )
+        else:
+            st.download_button(
+                "Download with tracked changes (Word)",
+                docx,
+                file_name=f"{section_stem}_tracked_changes.docx",
+                mime=DOCX_MIME,
+                type="primary",
+                use_container_width=True,
+            )
         extension = "tex" if st.session_state.is_latex else "txt"
         st.download_button(
             "Download the revised LaTeX (.tex)"
