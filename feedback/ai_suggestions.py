@@ -12,6 +12,10 @@ from config import OPENAI_MODEL
 LOGGER = logging.getLogger(__name__)
 
 
+class RewriteError(RuntimeError):
+    """Raised when a rewrite cannot be produced."""
+
+
 def get_client() -> openai.OpenAI:
     """Create an OpenAI client from the local environment."""
     api_key = os.getenv("OPENAI_API_KEY")
@@ -27,8 +31,12 @@ def suggest_rewording(
     level: str = "Undergraduate",
     model: str | None = None,
     max_chars: int = 3000,
+    temperature: float = 0.5,
 ) -> str:
-    """Rewrite a manuscript excerpt while preserving technical meaning."""
+    """Rewrite a manuscript excerpt while preserving technical meaning.
+
+    Raises ``RewriteError`` if the request fails or returns no text.
+    """
     trimmed = text[:max_chars]
 
     prompt = (
@@ -45,10 +53,14 @@ def suggest_rewording(
         response = client.chat.completions.create(
             model=model or OPENAI_MODEL,
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.5,
-            max_tokens=1000,
+            temperature=temperature,
+            max_tokens=2000,
         )
-        return response.choices[0].message.content.strip()
     except Exception as exc:
         LOGGER.exception("OpenAI rewrite request failed")
-        return f"Error during rewording: {exc}"
+        raise RewriteError(str(exc)) from exc
+
+    content = (response.choices[0].message.content or "").strip()
+    if not content:
+        raise RewriteError("The model returned an empty rewrite.")
+    return content

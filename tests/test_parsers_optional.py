@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from io import BytesIO
-from pathlib import Path
 
 import pytest
 
@@ -14,9 +13,28 @@ def test_tex_parser_extracts_plain_text(tex_upload: BytesIO) -> None:
 
     text = extract_tex_text(tex_upload)
 
-    assert "Abstract" in text
-    assert "smith2024" in text
+    assert "abstract" in text.lower()
     assert "notation score" in text
+
+
+def test_tex_checks_read_raw_source(tex_upload: BytesIO) -> None:
+    pytest.importorskip("pylatexenc")
+    from feedback.citation_checker import check_citations
+    from feedback.math_checker import check_math_definitions
+    from parsers import extract_document
+
+    display_text, check_text = extract_document("paper.tex", tex_upload.getvalue())
+
+    assert "smith2024" not in display_text
+    assert any("smith2024" in issue for issue in check_citations(check_text))
+    assert check_math_definitions(check_text) != ["No math expressions detected."]
+
+
+def test_extract_document_rejects_unknown_type() -> None:
+    from parsers import extract_document
+
+    with pytest.raises(ValueError):
+        extract_document("notes.txt", b"plain text")
 
 
 def test_docx_parser_extracts_paragraph_text() -> None:
@@ -39,10 +57,7 @@ def test_docx_parser_extracts_paragraph_text() -> None:
 
 def test_pdf_report_generation_smoke() -> None:
     pytest.importorskip("reportlab")
-    from reports.pdf_generator import generate_custom_pdf
+    from reports.pdf_generator import generate_clean_rewrite_pdf, generate_custom_pdf
 
-    pdf_path = generate_custom_pdf(["Math issue"], ["Citation issue"])
-
-    assert pdf_path.endswith(".pdf")
-    assert Path(pdf_path).exists()
-    Path(pdf_path).unlink(missing_ok=True)
+    assert generate_custom_pdf(["Math issue"], ["Citation issue"]).startswith(b"%PDF")
+    assert generate_clean_rewrite_pdf("Improved <text> & more.").startswith(b"%PDF")

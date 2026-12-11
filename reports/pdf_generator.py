@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import tempfile
 from datetime import datetime
-from pathlib import Path
+from io import BytesIO
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -31,26 +30,18 @@ def _add_page_number(canvas, doc) -> None:
     canvas.drawRightString(A4[0] - 72, 40, page_text)
 
 
-def _temporary_pdf_path() -> str:
-    """Create and return a temporary PDF path."""
-    tmp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    filepath = tmp_file.name
-    tmp_file.close()
-    return filepath
-
-
 def generate_custom_pdf(
     math_issues: list[str] | None,
     citation_issues: list[str] | None,
     rewritten_text: str | None = None,
     tone: str | None = None,
     level: str | None = None,
-) -> str:
-    """Generate a branded feedback PDF and return its path."""
-    filepath = _temporary_pdf_path()
+) -> bytes:
+    """Generate a branded feedback PDF and return its bytes."""
+    buffer = BytesIO()
 
     doc = SimpleDocTemplate(
-        filepath,
+        buffer,
         pagesize=A4,
         rightMargin=60,
         leftMargin=60,
@@ -134,18 +125,18 @@ def generate_custom_pdf(
     )
 
     doc.build(elements, onFirstPage=_add_page_number, onLaterPages=_add_page_number)
-    return filepath
+    return buffer.getvalue()
 
 
 def generate_clean_rewrite_pdf(
     rewritten_text: str,
     title: str = "ScholarFix Clean Academic Draft",
-) -> str:
-    """Generate a clean academic rewrite PDF and return its path."""
-    filepath = _temporary_pdf_path()
+) -> bytes:
+    """Generate a clean academic rewrite PDF and return its bytes."""
+    buffer = BytesIO()
 
     doc = SimpleDocTemplate(
-        filepath,
+        buffer,
         pagesize=A4,
         rightMargin=72,
         leftMargin=72,
@@ -193,12 +184,5 @@ def generate_clean_rewrite_pdf(
             elements.append(Spacer(1, 0.2 * inch))
 
     doc.build(elements, onFirstPage=_add_page_number, onLaterPages=_add_page_number)
-    return filepath
+    return buffer.getvalue()
 
-
-def cleanup_generated_pdf(path: str | Path) -> None:
-    """Best-effort cleanup for generated temporary PDFs."""
-    try:
-        Path(path).unlink(missing_ok=True)
-    except OSError:
-        pass

@@ -4,24 +4,24 @@ from __future__ import annotations
 
 import logging
 import os
-from pathlib import Path
 
 import streamlit as st
 from openai import OpenAI
 
 from config import APP_NAME, ASSETS_DIR, DEV_MODE, OPENAI_MODEL
-from feedback.ai_suggestions import suggest_rewording
+from feedback.ai_suggestions import RewriteError, suggest_rewording
 from feedback.citation_checker import check_citations
 from feedback.math_checker import check_math_definitions
-from parsers.docx_parser import extract_docx_text
-from parsers.pdf_parser import extract_pdf_text
-from parsers.tex_parser import extract_tex_text
+from parsers import extract_document
 from reports.pdf_generator import generate_clean_rewrite_pdf, generate_custom_pdf
 from reports.report_generator import generate_markdown_report, generate_report
 from utils.diff_utils import diff_highlight
+from utils.sections import extract_section
 from utils.text_metrics import flesch_label, readability_metrics
 
 LOGGER = logging.getLogger(__name__)
+
+REWRITE_MAX_CHARS = 3000
 
 
 st.set_page_config(page_title=APP_NAME, layout="wide")
@@ -66,27 +66,19 @@ def init_session_state() -> None:
     defaults = {
         "user": None,
         "raw_text": "",
+        "check_text": "",
         "file_name": None,
+        "upload_id": None,
         "math_issues": [],
         "citation_issues": [],
         "suggestion": "",
+        "rewrite_source": "",
+        "rewrite_note": "",
         "rewrite_tone": "Neutral",
         "rewrite_level": "Undergraduate",
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
-
-
-def process_upload(file_obj) -> str:
-    """Extract text from a supported upload."""
-    file_type = Path(file_obj.name).suffix.lower()
-    if file_type == ".pdf":
-        return extract_pdf_text(file_obj)
-    if file_type == ".tex":
-        return extract_tex_text(file_obj)
-    if file_type == ".docx":
-        return extract_docx_text(file_obj)
-    raise ValueError("Unsupported file type.")
 
 
 def render_sidebar() -> None:
@@ -199,6 +191,9 @@ def render_upload_bar() -> None:
             type=["pdf", "tex", "docx"],
         )
 
+    if uploaded_file:
+        process_upload(uploaded_file)
+
     with info_col:
         if st.session_state.file_name:
             st.markdown("**Current file**")
@@ -207,24 +202,41 @@ def render_upload_bar() -> None:
             st.markdown("**Ready**")
             st.caption("Upload a document to begin.")
 
-    if not uploaded_file:
+
+def process_upload(uploaded_file) -> None:
+    """Extract and check an upload once, when the file changes.
+
+    Streamlit reruns the script on every interaction, so an unchanged upload
+    must not be processed again: doing so would discard the current rewrite.
+    """
+    upload_id = getattr(uploaded_file, "file_id", None) or (
+        uploaded_file.name,
+        uploaded_file.size,
+    )
+    if upload_id == st.session_state.upload_id:
         return
 
     try:
-        st.session_state.file_name = uploaded_file.name
-        st.session_state.raw_text = process_upload(uploaded_file)
-
-        if not st.session_state.raw_text.strip():
-            st.warning("No readable text detected.")
-            return
-
-        st.session_state.math_issues = check_math_definitions(st.session_state.raw_text)
-        st.session_state.citation_issues = check_citations(st.session_state.raw_text)
-        st.session_state.suggestion = ""
-        st.success("Document processed. Navigate tabs below.")
+        raw_text, check_text = extract_document(uploaded_file.name, uploaded_file.getvalue())
     except Exception as exc:
         LOGGER.exception("File extraction failed")
-        st.error(f"Error extracting file: {exc}")
+        st.error(f"Error extracting {uploaded_file.name}: {exc}")
+        return
+
+    if not raw_text.strip():
+        st.warning(f"No readable text detected in {uploaded_file.name}.")
+        return
+
+    st.session_state.upload_id = upload_id
+    st.session_state.file_name = uploaded_file.name
+    st.session_state.raw_text = raw_text
+    st.session_state.check_text = check_text
+    st.session_state.math_issues = check_math_definitions(check_text)
+    st.session_state.citation_issues = check_citations(check_text)
+    st.session_state.suggestion = ""
+    st.session_state.rewrite_source = ""
+    st.session_state.rewrite_note = ""
+    st.success("Document processed. Navigate tabs below.")
 
 
 def render_metrics(raw_text: str) -> None:
@@ -293,26 +305,44 @@ def render_rewrite_tab(raw_text: str) -> None:
         )
 
     temperature = round(0.15 + 0.08 * (depth - 1), 2)
-    st.caption(f"Model: **{OPENAI_MODEL}** | Temperature guide: **{temperature}**")
+    st.caption(
+        f"Model: **{OPENAI_MODEL}** | Temperature: **{temperature}** | "
+        f"Rewrites cover up to {REWRITE_MAX_CHARS:,} characters of the selected section."
+    )
 
     action_col, _ = st.columns([0.25, 0.75])
     with action_col:
         run = st.button("Generate Rewrite", use_container_width=True)
 
     if run:
-        st.info("Generating rewrite...")
-        st.session_state.rewrite_tone = tone
-        st.session_state.rewrite_level = level
-        st.session_state.suggestion = suggest_rewording(
-            raw_text,
-            scope=scope,
-            tone=tone,
-            level=level,
-            model=OPENAI_MODEL,
-        )
+        source, found = extract_section(raw_text, scope, max_chars=REWRITE_MAX_CHARS)
+        try:
+            with st.spinner("Generating rewrite..."):
+                rewrite = suggest_rewording(
+                    source,
+                    scope=scope,
+                    tone=tone,
+                    level=level,
+                    model=OPENAI_MODEL,
+                    max_chars=REWRITE_MAX_CHARS,
+                    temperature=temperature,
+                )
+        except RewriteError as exc:
+            st.error(f"Rewrite failed: {exc}")
+        else:
+            st.session_state.suggestion = rewrite
+            st.session_state.rewrite_source = source
+            st.session_state.rewrite_tone = tone
+            st.session_state.rewrite_level = level
+            st.session_state.rewrite_note = (
+                ""
+                if found
+                else f"No '{scope}' heading was found, so the start of the document was used."
+            )
 
     suggestion = st.session_state.suggestion
-    if not suggestion or len(suggestion) <= 10:
+    source = st.session_state.rewrite_source
+    if not suggestion:
         st.markdown(
             """
             <div class="hint-box">
@@ -323,15 +353,18 @@ def render_rewrite_tab(raw_text: str) -> None:
         )
         return
 
+    if st.session_state.rewrite_note:
+        st.warning(st.session_state.rewrite_note)
+
     st.markdown("---")
     st.subheader("Highlighted Diff")
-    highlighted = diff_highlight(raw_text[:3000], suggestion)
+    highlighted = diff_highlight(source, suggestion)
     st.markdown(highlighted, unsafe_allow_html=True)
 
     d1, d2 = st.columns(2)
     with d1:
         st.markdown("**Original (excerpt)**")
-        st.text_area("Original", raw_text[:3000], height=300)
+        st.text_area("Original", source, height=300)
     with d2:
         st.markdown("**Rewrite**")
         st.text_area("Rewrite", suggestion, height=300)
@@ -347,20 +380,16 @@ def render_rewrite_tab(raw_text: str) -> None:
             use_container_width=True,
         )
     with e2:
-        clean_pdf_path = Path(
+        st.download_button(
+            "Download Clean Academic PDF",
             generate_clean_rewrite_pdf(
                 rewritten_text=suggestion,
                 title="ScholarFix Clean Academic Rewrite",
-            )
+            ),
+            file_name="scholarfix_rewritten_draft.pdf",
+            mime="application/pdf",
+            use_container_width=True,
         )
-        with clean_pdf_path.open("rb") as file_handle:
-            st.download_button(
-                "Download Clean Academic PDF",
-                file_handle,
-                file_name="scholarfix_rewritten_draft.pdf",
-                mime="application/pdf",
-                use_container_width=True,
-            )
 
 
 def render_reports_tab(
@@ -396,23 +425,19 @@ def render_reports_tab(
 
         st.markdown("### PDF Feedback Report")
         include_rewrite = st.checkbox("Include rewrite in PDF", value=bool(suggestion))
-        pdf_path = Path(
+        st.download_button(
+            "Download Feedback Report PDF",
             generate_custom_pdf(
                 math_issues=math_issues,
                 citation_issues=citation_issues,
                 rewritten_text=suggestion if include_rewrite and suggestion else None,
                 tone=st.session_state.rewrite_tone,
                 level=st.session_state.rewrite_level,
-            )
+            ),
+            file_name="scholarfix_feedback_report.pdf",
+            mime="application/pdf",
+            use_container_width=True,
         )
-        with pdf_path.open("rb") as file_handle:
-            st.download_button(
-                "Download Feedback Report PDF",
-                file_handle,
-                file_name="scholarfix_feedback_report.pdf",
-                mime="application/pdf",
-                use_container_width=True,
-            )
 
     with r2:
         st.markdown("### Quick AI Summary")
@@ -463,7 +488,6 @@ def main() -> None:
 
     math_issues = st.session_state.math_issues
     citation_issues = st.session_state.citation_issues
-    suggestion = st.session_state.suggestion
 
     render_metrics(raw_text)
 
@@ -473,7 +497,8 @@ def main() -> None:
     with tab_rewrite:
         render_rewrite_tab(raw_text)
     with tab_reports:
-        render_reports_tab(math_issues, citation_issues, suggestion)
+        # Read the rewrite here so one generated in this run reaches the reports.
+        render_reports_tab(math_issues, citation_issues, st.session_state.suggestion)
 
     render_footer()
 
