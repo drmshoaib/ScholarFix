@@ -12,7 +12,8 @@ Migrations only add tables, indexes and nullable columns. Older code that does n
 about a later migration keeps working against a newer database, so the app can be rolled
 back without touching the data. A version the code does not know is left alone.
 
-The PostgreSQL statements have been reviewed but not yet run against a real server.
+tests/test_postgres_dialect.py checks the PostgreSQL statements without a server, and CI runs
+the PostgreSQL test cases against PostgreSQL 16 (.github/workflows/tests.yml).
 """
 
 from __future__ import annotations

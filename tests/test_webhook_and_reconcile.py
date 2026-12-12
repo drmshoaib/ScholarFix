@@ -10,12 +10,13 @@ import hmac
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from accounts.store import AccountStore, DatabaseUnavailable, open_store
+from accounts.store import AccountStore, DatabaseUnavailable
 from billing.plans import Plan
 from billing.service import (
     CREDITED,
@@ -42,6 +43,7 @@ from billing.webhook import (
     sign_payload,
     verify_signature,
 )
+from tests.postgres_support import BACKENDS, backend_factory
 
 SECRET = "whsec_test_secret_for_unit_tests"
 PLAN = Plan(id="pack_small", label="10,000 words", words=10_000, stripe_price_id="price_123")
@@ -50,9 +52,15 @@ PLANS = {PLAN.id: PLAN, FREE.id: FREE}
 EMAIL = "ada@example.com"
 
 
+@pytest.fixture(params=BACKENDS)
+def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
+    """Opens the same ledger afresh on each call, on SQLite and (in CI) on PostgreSQL."""
+    return backend_factory(request.param, tmp_path)
+
+
 @pytest.fixture
-def store(tmp_path: Path) -> AccountStore:
-    return open_store(None, tmp_path / "ledger.db")
+def store(store_factory: Callable[[], AccountStore]) -> AccountStore:
+    return store_factory()
 
 
 def session(
@@ -532,9 +540,9 @@ def test_database_outage_asks_stripe_to_retry() -> None:
     assert result.status == 503
 
 
-def test_webhook_polling_and_reconciliation_together_credit_once(tmp_path: Path) -> None:
-    path = tmp_path / "race.db"
-    open_store(None, path).record_checkout_started("cs_r", EMAIL, PLAN.id, PLAN.words)
+def test_webhook_polling_and_reconciliation_together_credit_once(store_factory) -> None:
+    """Nine sessions at once, three by each route; on PostgreSQL this tests the lock keys."""
+    store_factory().record_checkout_started("cs_r", EMAIL, PLAN.id, PLAN.words)
     paid = session("cs_r")
 
     class Gateway:
@@ -542,34 +550,40 @@ def test_webhook_polling_and_reconciliation_together_credit_once(tmp_path: Path)
             return status_from_session(paid, session_id)
 
     results: list[int] = []
+    errors: list[BaseException] = []
     start = threading.Barrier(9)
 
-    def via_webhook() -> None:
-        local = open_store(None, path)
-        start.wait()
+    def via_webhook(local) -> int:
         outcome = handle_event(event("checkout.session.completed", paid), local, PLANS)
-        results.append(10_000 if outcome.reason == CREDITED else 0)
+        return 10_000 if outcome.reason == CREDITED else 0
 
-    def via_polling() -> None:
-        local = open_store(None, path)
-        start.wait()
-        results.append(settle_checkouts(local, Gateway(), PLANS, email=EMAIL))
+    def via_polling(local) -> int:
+        return settle_checkouts(local, Gateway(), PLANS, email=EMAIL)
 
-    def via_reconcile() -> None:
-        local = open_store(None, path)
-        start.wait()
+    def via_reconcile(local) -> int:
         items = reconcile_checkouts(local, [status_from_session(paid)], PLANS, apply=True)
-        results.append(sum(item.words for item in items))
+        return sum(item.words for item in items)
 
-    threads = [threading.Thread(target=target) for target in [via_webhook, via_polling,
-                                                              via_reconcile] * 3]
+    def run(route) -> None:
+        local = store_factory()
+        start.wait()
+        try:
+            results.append(route(local))
+        except BaseException as exc:  # noqa: BLE001 - a failed thread fails the test
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(route,))
+               for route in [via_webhook, via_polling, via_reconcile] * 3]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
 
-    assert sum(results) == 10_000
-    assert open_store(None, path).balance(EMAIL) == 10_000
+    assert errors == []
+    assert len(results) == 9
+    assert sorted(results) == [0] * 8 + [10_000]
+    assert store_factory().balance(EMAIL) == 10_000
+    assert store_factory().purchase("cs_r").status == "credited"
 
 
 # --- the standalone app ----------------------------------------------------------------
@@ -599,7 +613,7 @@ def test_webhook_app_routes(store) -> None:
     assert too_big.status_code == 413
     assert health.status_code == 200
     assert health.json() == {
-        "status": "ok", "database": "ok", "backend": "sqlite", "configured": True
+        "status": "ok", "database": "ok", "backend": store.backend, "configured": True
     }
     assert client.get("/stripe/webhook").status_code == 405
     assert store.balance(EMAIL) == 10_000

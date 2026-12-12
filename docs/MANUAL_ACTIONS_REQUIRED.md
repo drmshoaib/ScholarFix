@@ -100,11 +100,14 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 
 ## 11. Tests against real PostgreSQL
 
-- [ ] Install the requirements (`pip install -r requirements.txt pytest httpx`), then run the 25 skipped tests against the throwaway database from section 2. The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`, `refunds_before_credit`), so never point them at production:
+- [ ] Push the branch to GitHub and open the Actions tab. The `tests` workflow (`.github/workflows/tests.yml`) runs the whole suite against a throwaway PostgreSQL 16 server.
+  Verify: the run is green, and the "Tests" step's summary lists no skip with "TEST_DATABASE_URL not set" (the step fails if it does). The only expected skip is the LibreOffice round trip. Report any failure; until this first run, the PostgreSQL code had not run on a server.
+- [ ] Optionally, run the PostgreSQL cases against the throwaway database from section 2, which is the provider and version production uses. Install the requirements (`pip install -r requirements.txt -r requirements-webhook.txt pytest httpx`). The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`, `refunds_before_credit`), so never point them at production:
   ```
-  TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require' SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs tests/test_accounts_and_billing.py
+  TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require' SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs tests/test_accounts_and_billing.py tests/test_webhook_and_reconcile.py tests/test_postgres_dialect.py
   ```
-  Verify: 58 passed, 0 skipped. Report any failure; the PostgreSQL code has not run on a server before.
+  Verify: no failures and no skips.
+- [ ] The database role in `DATABASE_URL` must be able to create tables. On PostgreSQL 15 and later only the database owner can create tables in the `public` schema unless granted. Neon's and Supabase's default roles can; if you create a separate role, grant it `CREATE` on the schema or the app will not start.
 
 ## 12. Dependencies and browser checks
 

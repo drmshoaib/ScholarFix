@@ -6,7 +6,6 @@ Stripe is replaced by stand-ins throughout, so no test touches the network.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 from collections.abc import Callable
@@ -29,39 +28,24 @@ from billing.stripe_gateway import (
     CheckoutStatus,
     StripeGateway,
 )
+from tests.postgres_support import (
+    BACKENDS,
+    TEST_DATABASE_URL,
+    backend_factory,
+    empty_postgres,
+    needs_postgres,
+)
 
 PLAN = Plan(id="pack_small", label="10,000 words", words=10_000, stripe_price_id="price_123")
 PLANS = {PLAN.id: PLAN}
 
 
-# The PostgreSQL case runs only against a disposable database named by TEST_DATABASE_URL;
-# its tables are emptied before each test.
-TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "").strip()
-
-
-@pytest.fixture(
-    params=[
-        "sqlite",
-        pytest.param(
-            "postgresql",
-            marks=pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL not set"),
-        ),
-    ]
-)
+# The PostgreSQL case runs only against a disposable database named by TEST_DATABASE_URL
+# (see tests/postgres_support.py); its tables are emptied before each test.
+@pytest.fixture(params=BACKENDS)
 def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
     """Opens the same ledger afresh on each call, on each backend."""
-    if request.param == "sqlite":
-        return lambda: open_store(None, tmp_path / "nested" / "ledger.db")
-
-    import psycopg
-
-    open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
-    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as connection:
-        connection.execute(
-            "TRUNCATE ledger, pending_checkouts, accounts, purchases, usage, events, "
-            "finding_feedback, trial_grants, refunds_before_credit"
-        )
-    return lambda: open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
+    return backend_factory(request.param, tmp_path)
 
 
 @pytest.fixture
@@ -234,6 +218,86 @@ def test_concurrent_credits_with_one_ref_apply_once(
 
     assert results.count(True) == 1
     assert store_factory().balance("ada@example.com") == 500
+
+
+def _run_together(*actions: Callable[[], object]) -> list[BaseException]:
+    """Run the actions in threads started at once; returns what any of them raised."""
+    start = threading.Barrier(len(actions))
+    errors: list[BaseException] = []
+
+    def run(action: Callable[[], object]) -> None:
+        start.wait()
+        try:
+            action()
+        except BaseException as exc:  # noqa: BLE001 - reported by the test
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(action,)) for action in actions]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return errors
+
+
+def test_a_refund_and_its_credit_at_once_never_leave_the_words(
+    store_factory: Callable[[], AccountStore],
+) -> None:
+    """ACC-4 under concurrency: whichever commits first, the refund removes the words."""
+    store_factory()
+    email = "ada@example.com"
+    for attempt in range(8):
+        session_id, payment = f"cs_race_{attempt}", f"pi_race_{attempt}"
+        errors = _run_together(
+            lambda s=session_id, pi=payment: store_factory().credit_purchase(
+                s, email, PLAN.id, PLAN.words, "Purchase", 900, "gbp", payment_intent=pi
+            ),
+            lambda pi=payment, n=attempt: store_factory().record_refund(
+                pi, f"ch_race_{n}", 900, 900, True
+            ),
+        )
+        assert errors == []
+        record = store_factory().purchase(session_id)
+        assert (record.status, record.refunded_words) == ("credited", PLAN.words), attempt
+    assert store_factory().balance(email) == 0
+
+
+def _with_default_isolation(url: str, level: str) -> str:
+    """The database URL with the server's default isolation level for the session changed."""
+    from urllib.parse import quote
+
+    option = quote("-c default_transaction_isolation=" + level.replace(" ", "\\ "), safe="")
+    return f"{url}{'&' if '?' in url else '?'}options={option}"
+
+
+@needs_postgres
+def test_charges_stay_serial_when_the_server_defaults_to_repeatable_read(
+    tmp_path: Path,
+) -> None:
+    """The store states READ COMMITTED itself, so a server or role default cannot let a
+    charge read a balance from before the previous charge committed."""
+    import psycopg
+
+    empty_postgres(tmp_path)
+    url = _with_default_isolation(TEST_DATABASE_URL, "repeatable read")
+    with psycopg.connect(url, autocommit=True) as connection:
+        shown = connection.execute("SHOW default_transaction_isolation").fetchone()[0]
+    assert shown == "repeatable read"  # otherwise this test would prove nothing
+
+    open_store(url, tmp_path / "unused.db").add_words("ada@example.com", 100, "Top-up")
+    results: list[int | str] = []
+
+    def charge() -> None:
+        try:
+            results.append(open_store(url, tmp_path / "unused.db").charge(
+                "ada@example.com", 30, "Rewrite"
+            ))
+        except InsufficientBalance:
+            results.append("refused")
+
+    assert _run_together(*([charge] * 8)) == []
+    assert sorted(r for r in results if r != "refused") == [10, 40, 70]
+    assert open_store(url, tmp_path / "unused.db").balance("ada@example.com") == 10
 
 
 def test_open_store_defaults_to_sqlite(tmp_path: Path) -> None:

@@ -52,6 +52,12 @@ ignored, because they carry no `plan_id`; buy a pack in the app with Stripe's te
 Tests: `pip install pytest httpx` then `python -m pytest`. The PostgreSQL variants run only
 when `TEST_DATABASE_URL` names a disposable database, which they empty.
 
+GitHub Actions runs the whole suite and the lint check on every push and pull request
+(`.github/workflows/tests.yml`), with a throwaway PostgreSQL 16 server, so the PostgreSQL
+variants run there; the job fails if they are skipped. It needs no secrets and calls no
+outside service. Production may run a newer PostgreSQL than 16 (Neon's default is often
+newer); to test that version, change `image: postgres:16` in the workflow.
+
 ## 2. Database
 
 Production needs PostgreSQL, because Streamlit Community Cloud does not keep files between

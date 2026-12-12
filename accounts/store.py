@@ -203,6 +203,12 @@ class _PostgresDialect:
         # The shared SQL uses ? placeholders and contains no literal ? or %.
         return statement.replace("?", "%s")
 
+    # Every transaction states READ COMMITTED. The locks below are correct only if each
+    # statement after the lock sees what was committed before the lock was granted; under
+    # REPEATABLE READ (a server or role default some hosts allow) the snapshot would date
+    # from the lock request, before the wait, and a charge could miss the one before it.
+    BEGIN = "BEGIN ISOLATION LEVEL READ COMMITTED"
+
     def begin_account_transaction(self, connection: Any, key: str) -> None:
         # A transaction-scoped advisory lock keyed on the email serialises charges to one
         # account without blocking other accounts, and is released by COMMIT or ROLLBACK.
@@ -210,7 +216,7 @@ class _PostgresDialect:
         # advisory lock is the simplest correct choice. A hashtext collision between two
         # emails only makes them queue. Under READ COMMITTED the balance query that follows
         # sees the previous charge. Transaction-scoped locks also work behind PgBouncer.
-        connection.execute("BEGIN")
+        connection.execute(self.BEGIN)
         connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
     def lock(self, connection: Any, key: str) -> None:
@@ -218,8 +224,9 @@ class _PostgresDialect:
         connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
     def begin_migration(self, connection: Any) -> None:
-        # An arbitrary fixed key, so processes starting at once migrate in turn.
-        connection.execute("BEGIN")
+        # An arbitrary fixed key, so processes starting at once migrate in turn. The second
+        # then reads the versions the first recorded and applies nothing twice.
+        connection.execute(self.BEGIN)
         connection.execute("SELECT pg_advisory_xact_lock(7311204)")
 
 
