@@ -102,12 +102,16 @@ def init_monitoring(dsn: str, app_env: str, component: str = "app") -> bool:
         "max_request_body_size": "never",
         "traces_sample_rate": 0.0,
     }
+    # Local variables can hold manuscript text, so an SDK that cannot leave them out is not
+    # started at all (ACC-14).
+    essential = ("dsn", "environment", "send_default_pii", "before_send", "before_breadcrumb",
+                 "include_local_variables")
     try:
-        sentry_sdk.init(**options)
-    except TypeError:
-        # An SDK version without some of the optional settings: keep the essential ones.
-        essential = ("dsn", "environment", "send_default_pii", "before_send", "before_breadcrumb")
-        sentry_sdk.init(**{key: options[key] for key in essential})
+        try:
+            sentry_sdk.init(**options)
+        except TypeError:
+            # An SDK version without some of the optional settings: keep the essential ones.
+            sentry_sdk.init(**{key: options[key] for key in essential})
     except Exception as exc:  # noqa: BLE001 - monitoring must not stop the app
         LOGGER.warning("Sentry could not start (%s); monitoring is off", type(exc).__name__)
         return False

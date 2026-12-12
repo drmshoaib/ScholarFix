@@ -286,3 +286,36 @@ def test_monitoring_starts_sentry_without_personal_data(monkeypatch) -> None:
     assert options["before_send"] is scrub_event
     assert options["environment"] == "production"
     assert tags == [("component", "test-on")]
+
+
+def test_an_older_sdk_keeps_local_variables_out(monkeypatch) -> None:
+    """ACC-14: the fallback for an SDK without some settings still sends no local variables."""
+    calls: list[dict] = []
+
+    def init(**kwargs):
+        calls.append(kwargs)
+        if "traces_sample_rate" in kwargs:
+            raise TypeError("unexpected keyword argument 'traces_sample_rate'")
+
+    monkeypatch.setitem(sys.modules, "sentry_sdk", SimpleNamespace(init=init, set_tag=print))
+
+    assert init_monitoring("https://key@o0.ingest.example/1", "production",
+                           component="test-older") is True
+    assert len(calls) == 2
+    assert calls[-1]["include_local_variables"] is False
+    assert calls[-1]["send_default_pii"] is False and calls[-1]["before_send"] is scrub_event
+
+
+def test_an_sdk_that_cannot_keep_local_variables_out_is_not_started(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    def init(**kwargs):
+        calls.append(kwargs)
+        if "include_local_variables" in kwargs:
+            raise TypeError("unexpected keyword argument 'include_local_variables'")
+
+    monkeypatch.setitem(sys.modules, "sentry_sdk", SimpleNamespace(init=init, set_tag=print))
+
+    assert init_monitoring("https://key@o0.ingest.example/1", "production",
+                           component="test-oldest") is False
+    assert all(call.get("include_local_variables") is False for call in calls)
