@@ -322,8 +322,10 @@ _UNIT = (
     r"%|\u2030|\u00b0\s?[CFK]?|(?:[kMGTmµμnp]|\u00b5)?(?:m|g|s|Hz|W|J|N|Pa|V|A|L|l|mol|M|eV|Wh|Gy"
     r"|Sv|Bq|K|B|bit)(?:\^?-?[0-9])?|min|h|hr|yr|d|cm|mm|km|kg|mg|ml|mL|dB|ppm|ppb|rpm|bp|kb|Mb"
 )
+# Numbers such as 5, 0.05, .05 (APA style), 1,284 and 2.1, each with any unit that follows.
 _NUMBER_RE = re.compile(
-    rf"(?<![\w.])(\d+(?:[.,]\d+)*)(?:\s?((?:{_UNIT})(?:/[A-Za-zµμ]+)?)(?![A-Za-z]))?"
+    r"(?<![\w.])(\.\d+|\d+(?:[.,]\d+)*)"
+    rf"(?:\s?((?:{_UNIT})(?:/[A-Za-zµμ]+)?)(?![A-Za-z]))?"
 )
 
 _ARTEFACT_RES = [
@@ -485,13 +487,18 @@ def check_rewrite(original: str, rewrite: str, *, latex: bool = False) -> str:
     return ""
 
 
-def clean_response(text: str) -> str:
-    """Remove wrapping the model sometimes adds: code fences and enclosing quotation marks."""
+def clean_response(text: str, original: str = "") -> str:
+    """Remove wrapping the model sometimes adds: code fences and enclosing quotation marks.
+
+    Quotation marks are kept when the original passage starts with one.
+    """
     text = text.strip()
     fenced = re.fullmatch(r"```[A-Za-z]*\n(.*)\n```", text, flags=re.DOTALL)
     if fenced:
         text = fenced.group(1).strip()
     for left, right in (('"', '"'), ("\u201c", "\u201d")):
+        if original.lstrip().startswith(left):
+            continue
         if len(text) > 1 and text.startswith(left) and text.endswith(right):
             inner = text[1:-1]
             if left not in inner and right not in inner:
@@ -559,7 +566,7 @@ def _rewrite_one(
         item.input_tokens += completion.input_tokens
         item.output_tokens += completion.output_tokens
 
-        candidate = clean_response(completion.text)
+        candidate = clean_response(completion.text, text)
         if completion.finish_reason == "length":
             problem = "truncated"
         else:

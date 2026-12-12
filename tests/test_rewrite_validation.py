@@ -245,3 +245,16 @@ def test_check_rewrite_treats_spacing_between_number_and_unit_as_equal() -> None
 )
 def test_clean_response(raw: str, expected: str) -> None:
     assert clean_response(raw) == expected
+
+
+def test_clean_response_keeps_quotes_the_original_has() -> None:
+    original = '"Mixing is weak," the authors wrote, "and the tide is small."'
+    assert clean_response('"Mixing is weak and the tide is small."', original).startswith('"')
+
+
+def test_check_rewrite_sees_decimals_without_a_leading_zero() -> None:
+    original = "The effect of salinity on mixing was significant in every season (p < .05)."
+    changed = "The effect of salinity on mixing was significant in every season (p < .5)."
+
+    assert check_rewrite(original, changed) == "number"
+    assert check_rewrite(original, original.replace("every season", "all seasons")) == ""

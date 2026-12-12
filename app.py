@@ -1354,8 +1354,7 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
 
     usage = rewrite_usage(items, OPENAI_MODEL)
     failures = [item.failure for item in items if item.failure]
-    # Analytics: record `usage` here whenever usage.requests > 0, then track the outcome
-    # (see docs/work/C-rewriting.md).
+    # Analytics: the usage record and events go here and below; see docs/work/C-rewriting.md.
     if not usage.passages_rewritten and set(failures) <= REWRITE_SERVICE_FAILURES:
         LOGGER.warning("Rewrite failed: %s", ", ".join(sorted(set(failures))))
         st.error(REWRITE_UNAVAILABLE if "unavailable" in failures else REWRITE_FAILED)
@@ -1364,9 +1363,8 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         return
 
     # Only rewrites that passed the checks are charged. Failed and rejected passages are free.
-    remaining = store.charge(
-        email, min(usage.words_charged, store.balance(email)), f"Rewrite: {section}"
-    )
+    charged = min(usage.words_charged, store.balance(email))
+    remaining = store.charge(email, charged, f"Rewrite: {section}")
     notes = []
     if was_cut:
         notes.append(
@@ -1379,9 +1377,11 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             f"{count} {'paragraph was' if count == 1 else 'paragraphs were'} kept as written "
             "and not charged."
         )
-    if "unavailable" in failures or "stopped" in failures:
+    if "unavailable" in failures:
+        notes.append("Rewriting became temporarily unavailable part of the way through.")
+    elif "stopped" in failures:
         notes.append("The rewriting service stopped responding part of the way through.")
-    notes.append(f"{usage.words_charged:,} words used; {remaining:,} left.")
+    notes.append(f"{charged:,} words used; {remaining:,} left.")
     st.session_state.rewrite_items = items
     st.session_state.rewrite_accepted = [item.changed for item in items]
     st.session_state.rewrite_section = section
