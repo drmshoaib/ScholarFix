@@ -40,6 +40,7 @@ def test_extract_document_rejects_unknown_type() -> None:
 def test_docx_parser_extracts_paragraph_text() -> None:
     pytest.importorskip("docx")
     from docx import Document
+
     from parsers.docx_parser import extract_docx_text
 
     buffer = BytesIO()
