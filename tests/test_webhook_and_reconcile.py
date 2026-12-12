@@ -503,7 +503,9 @@ def test_webhook_app_routes(store) -> None:
     assert bad.status_code == 400
     assert too_big.status_code == 413
     assert health.status_code == 200
-    assert health.json() == {"status": "ok", "database": "ok", "configured": True}
+    assert health.json() == {
+        "status": "ok", "database": "ok", "backend": "sqlite", "configured": True
+    }
     assert client.get("/stripe/webhook").status_code == 405
     assert store.balance(EMAIL) == 10_000
 
@@ -518,8 +520,98 @@ def test_webhook_health_reports_a_database_outage() -> None:
     client = testclient.TestClient(webhook_app.create_app(provider, secret="", plans=PLANS))
 
     assert client.get("/health").json() == {
-        "status": "ok", "database": "unavailable", "configured": False
+        "status": "ok", "database": "unavailable", "backend": None, "configured": False
     }
+
+
+# --- the webhook service in production (ACC-5) -------------------------------------------
+
+WEBHOOK_PRODUCTION = {
+    "APP_ENV": "production",
+    "DATABASE_URL": "postgresql://user:pw-s3cret@db.example/scholarfix?sslmode=require",
+    "STRIPE_WEBHOOK_SECRET": "whsec_s3cretvalue",
+    "ANALYTICS_SALT": "a-long-random-salt-s3cret",
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "setting"),
+    [
+        ({"DATABASE_URL": ""}, "DATABASE_URL"),
+        ({"DATABASE_URL": "sqlite:///s3cret.db"}, "DATABASE_URL"),
+        ({"STRIPE_WEBHOOK_SECRET": ""}, "STRIPE_WEBHOOK_SECRET"),
+    ],
+)
+def test_webhook_settings_that_stop_production(change: dict, setting: str) -> None:
+    import config
+
+    problems = config.webhook_problems("production", {**WEBHOOK_PRODUCTION, **change})
+
+    assert [p.setting for p in problems if p.critical] == [setting]
+    assert "s3cret" not in " ".join(str(p) for p in problems)
+    assert config.webhook_problems("production", WEBHOOK_PRODUCTION) == []
+
+
+def test_webhook_settings_in_development_only_warn() -> None:
+    import config
+
+    problems = config.webhook_problems("development", {})
+
+    assert [(p.setting, p.critical) for p in problems] == [("STRIPE_WEBHOOK_SECRET", False)]
+
+
+def test_the_app_and_the_webhook_share_the_database_check() -> None:
+    import config
+
+    app_problem = next(
+        p for p in config.validate("production", {**WEBHOOK_PRODUCTION, "DATABASE_URL": ""})
+        if p.setting == "DATABASE_URL"
+    )
+    webhook_problem = next(
+        p for p in config.webhook_problems("production", {**WEBHOOK_PRODUCTION,
+                                                          "DATABASE_URL": ""})
+        if p.setting == "DATABASE_URL"
+    )
+    assert app_problem == webhook_problem
+
+
+@pytest.mark.parametrize("missing", ["DATABASE_URL", "STRIPE_WEBHOOK_SECRET"])
+def test_webhook_service_refuses_to_start_in_production(monkeypatch, missing: str) -> None:
+    pytest.importorskip("starlette")
+    import config
+    import webhook_app
+
+    for name, value in {**WEBHOOK_PRODUCTION, missing: ""}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(config, "APP_ENV", "production")
+
+    with pytest.raises(SystemExit) as stopped:
+        webhook_app._startup()
+
+    assert missing in str(stopped.value) and "s3cret" not in str(stopped.value)
+
+
+def test_webhook_service_never_uses_sqlite_in_production(monkeypatch, tmp_path: Path) -> None:
+    """Even an app built without the start-up check answers 503 rather than use a file."""
+    testclient = pytest.importorskip("starlette.testclient")
+    import config
+    import webhook_app
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "DATABASE_URL", "")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "must-not-exist.db")
+    client = testclient.TestClient(
+        webhook_app.create_app(secret=SECRET, plans=PLANS, expected_livemode=False)
+    )
+    payload = json.dumps(event("checkout.session.completed", session())).encode()
+
+    result = client.post("/stripe/webhook", content=payload,
+                         headers={"Stripe-Signature": sign_payload(payload, SECRET)})
+    health = client.get("/health")
+
+    assert result.status_code == 503
+    assert health.json()["database"] == "unavailable" and health.json()["backend"] is None
+    assert not (tmp_path / "must-not-exist.db").exists()
 
 
 # --- reconciliation --------------------------------------------------------------------
@@ -596,6 +688,23 @@ def test_reconcile_script_runs_against_a_fake_gateway(store) -> None:
     assert "cs_s" in "\n".join(lines) and EMAIL not in "\n".join(lines)
     assert run(store, Gateway(), PLANS, days=7, apply=True, out=lines.append) == 0
     assert store.balance(EMAIL) == 10_000
+
+
+def test_reconcile_script_refuses_sqlite_in_production(monkeypatch, tmp_path: Path) -> None:
+    import config
+    from scripts.reconcile_payments import main
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "APP_ENV", "production")
+    monkeypatch.setattr(config, "DATABASE_URL", "")
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "sk_live_not_used")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "must-not-exist.db")
+    lines: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *args, **_kwargs: lines.append(" ".join(args)))
+
+    assert main(["--apply"]) == 2
+    assert "DATABASE_URL" in "\n".join(lines)
+    assert not (tmp_path / "must-not-exist.db").exists()
 
 
 # --- gateway ---------------------------------------------------------------------------

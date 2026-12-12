@@ -11,7 +11,9 @@ Run it with:
 
 or ``python webhook_app.py``, which reads the port from ``PORT``. It needs the same
 ``DATABASE_URL``, ``APP_ENV`` and ``ANALYTICS_SALT`` as the app, plus
-``STRIPE_WEBHOOK_SECRET``. It needs no Stripe API key. See docs/DEPLOYMENT_GUIDE.md.
+``STRIPE_WEBHOOK_SECRET``. It needs no Stripe API key. With ``APP_ENV=production`` it refuses
+to start without ``DATABASE_URL`` or ``STRIPE_WEBHOOK_SECRET``, and never writes to SQLite.
+See docs/DEPLOYMENT_GUIDE.md.
 """
 
 from __future__ import annotations
@@ -48,6 +50,10 @@ def _default_store_factory() -> Callable[[], AccountStore]:
     holder: dict[str, AccountStore] = {}
 
     def factory() -> AccountStore:
+        # In production a payment credited to a local SQLite file would never reach the app,
+        # so without DATABASE_URL every webhook is answered 503 and Stripe retries (ACC-5).
+        if config.IS_PRODUCTION and not config.DATABASE_URL:
+            raise DatabaseUnavailable("DATABASE_URL is not set.")
         with lock:
             if "store" not in holder:
                 store = open_store(
@@ -91,21 +97,24 @@ def create_app(
         return JSONResponse({"result": result.reason}, status_code=result.status)
 
     async def health(_request: Request) -> JSONResponse:
-        def check() -> str:
+        def check() -> tuple[str, str | None]:
             try:
-                store_factory().ping()
-                return "ok"
+                store = store_factory()
+                store.ping()
+                return "ok", store.backend
             except DatabaseUnavailable:
-                return "unavailable"
+                return "unavailable", None
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("Health check failed (%s)", type(exc).__name__)
-                return "error"
+                return "error", None
 
-        database = await run_in_threadpool(check)
+        database, backend = await run_in_threadpool(check)
         # 200 while the process is up; a database outage is reported but is not a reason
-        # for the host to restart this process.
+        # for the host to restart this process. "backend" says which database the payments
+        # go to: in production it must be "postgresql".
         return JSONResponse(
-            {"status": "ok", "database": database, "configured": bool(secret)}
+            {"status": "ok", "database": database, "backend": backend,
+             "configured": bool(secret)}
         )
 
     return Starlette(
@@ -121,12 +130,18 @@ def _startup() -> Starlette:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     init_monitoring(config.SENTRY_DSN, config.APP_ENV, component="webhook")
-    relevant = ("DATABASE_URL", "STRIPE_WEBHOOK_SECRET", "ANALYTICS_SALT", "APP_ENV")
-    for problem in config.validate(config.APP_ENV):
-        if problem.setting in relevant:
-            LOGGER.warning("Configuration: %s", problem)
-    if not config.STRIPE_WEBHOOK_SECRET:
-        LOGGER.error("STRIPE_WEBHOOK_SECRET is not set; every webhook will be refused")
+    problems = config.webhook_problems(config.APP_ENV)
+    for problem in problems:
+        LOGGER.log(logging.ERROR if problem.critical else logging.WARNING,
+                   "Configuration: %s", problem)
+    critical = [problem for problem in problems if problem.critical]
+    if critical:
+        # Production without its database or signing secret would acknowledge payments it
+        # cannot record where the app reads them, so the service does not start (ACC-5).
+        raise SystemExit(
+            "webhook_app cannot start because some settings are missing or unsafe: "
+            + " ".join(str(problem) for problem in critical)
+        )
     return create_app()
 
 

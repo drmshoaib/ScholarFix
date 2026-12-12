@@ -147,6 +147,12 @@ psycopg); it does not need Streamlit, the Stripe SDK or a Stripe API key. Its en
 Start command: `uvicorn webhook_app:app --host 0.0.0.0 --port $PORT` (or
 `python webhook_app.py`). Build command: `pip install -r requirements-webhook.txt`.
 
+With `APP_ENV=production` the service refuses to start, and logs which setting is wrong, if
+`DATABASE_URL` is missing or is not a PostgreSQL URL, or if `STRIPE_WEBHOOK_SECRET` is
+missing. It never falls back to a local SQLite file in production: a payment credited there
+would never reach the app. In development it uses SQLite when `DATABASE_URL` is blank, as the
+app does.
+
 Hosts with a free tier that suit it include Render (a Web Service from the repository) and
 Google Cloud Run (from a container or source). Free Render services stop after a period
 without traffic and take some seconds to start again; Stripe retries a delivery that times out
@@ -204,7 +210,7 @@ python scripts/reconcile_payments.py --apply      # credit what is missing
 ```
 
 It needs `STRIPE_SECRET_KEY`, `DATABASE_URL` and `APP_ENV`, and prints session ids, never
-email addresses. Run it after any webhook outage, and weekly as routine.
+email addresses. With `APP_ENV=production` it refuses to run without `DATABASE_URL`. Run it after any webhook outage, and weekly as routine.
 
 Refunds are made in the Stripe dashboard. The `charge.refunded` event records the refund
 against the purchase (`refunded_amount`, `refunded_words` and `refunded_at` in `purchases`)
@@ -234,12 +240,13 @@ tracing is off.
 | Process | URL | Healthy response |
 | --- | --- | --- |
 | Streamlit app | `https://<your-app>.streamlit.app/_stcore/health` | 200, body `ok` |
-| Webhook service | `https://<webhook-host>/health` | 200, `{"status": "ok", "database": "ok", ...}` |
+| Webhook service | `https://<webhook-host>/health` | 200, `{"status": "ok", "database": "ok", "backend": "postgresql", ...}` |
 
 The webhook health check returns 200 whenever the process runs, with `"database":
 "unavailable"` or `"error"` when PostgreSQL does not answer and `"configured": false` when
 `STRIPE_WEBHOOK_SECRET` is missing, so a host does not restart it because of a database
-outage. An external monitor (UptimeRobot, Better Stack and others have free plans) can watch
+outage. `"backend"` names the database the payments go to; in production it must be
+`"postgresql"`. An external monitor (UptimeRobot, Better Stack and others have free plans) can watch
 both URLs. Community Cloud puts apps without traffic to sleep, and a sleeping app does not
 answer the health URL until someone opens it.
 
@@ -271,8 +278,8 @@ restoring over the live one. After a restore, run `scripts/reconcile_payments.py
 
 After each deployment:
 
-1. Open `/_stcore/health` and the webhook `/health`; both should report healthy and
-   `"database": "ok"`.
+1. Open `/_stcore/health` and the webhook `/health`; both should report healthy, and the
+   webhook should show `"database": "ok"` and `"backend": "postgresql"`.
 2. Open the app signed out and run the sample paper. It should need no account.
 3. Sign in with Google. The account menu should show the free trial words.
 4. Open `?page=admin` with an address in `ADMIN_EMAILS`. It should count your sign-in. Open it

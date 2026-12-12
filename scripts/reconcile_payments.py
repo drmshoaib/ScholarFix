@@ -67,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     if not config.STRIPE_SECRET_KEY:
         print("Error: STRIPE_SECRET_KEY is not set.")
         return 2
+    if config.IS_PRODUCTION and not config.DATABASE_URL:
+        # Credits written to a local SQLite file would never reach the app (ACC-5).
+        print("Error: DATABASE_URL is not set. In production the ledger is in PostgreSQL.")
+        return 2
     try:
         gateway = StripeGateway(config.STRIPE_SECRET_KEY, app_env=config.APP_ENV)
         store = open_store(

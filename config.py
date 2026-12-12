@@ -175,6 +175,61 @@ def weak_cookie_secret(secret: str) -> bool:
     return secret.upper().startswith("REPLACE") or len(secret) < MIN_COOKIE_SECRET_LENGTH
 
 
+def _database_url_problems(env: Mapping[str, str]) -> list[Problem]:
+    """Production needs PostgreSQL: a SQLite file on these hosts is lost on restart."""
+    database_url = _env_str("DATABASE_URL", env)
+    if not database_url:
+        return [Problem(
+            "DATABASE_URL",
+            "DATABASE_URL is not set, so accounts and purchases would be kept in a local file "
+            "that a restart can wipe. Set it to a PostgreSQL URL.",
+        )]
+    if not database_url.lower().startswith(("postgresql://", "postgres://")):
+        return [Problem("DATABASE_URL", "DATABASE_URL must start with postgresql://.")]
+    return []
+
+
+def webhook_problems(
+    app_env: str | None = None, environ: Mapping[str, str] | None = None
+) -> list[Problem]:
+    """List the problems with the webhook service's configuration for ``app_env``.
+
+    In production the service must write to the app's PostgreSQL database and must have its
+    signing secret, so both are critical and stop it (ACC-5); the database check is the one
+    ``validate`` uses for the app. Elsewhere a missing secret is a warning and SQLite is
+    allowed. No message contains a setting's value.
+    """
+    env = os.environ if environ is None else environ
+    app_env = (app_env or _app_env(env)).strip().lower()
+    production = app_env == PRODUCTION
+    problems: list[Problem] = []
+    if app_env not in APP_ENVIRONMENTS:
+        problems.append(Problem("APP_ENV", "APP_ENV must be development or production."))
+    if production:
+        problems += _database_url_problems(env)
+    webhook_secret = _env_str("STRIPE_WEBHOOK_SECRET", env)
+    if not webhook_secret:
+        problems.append(Problem(
+            "STRIPE_WEBHOOK_SECRET",
+            "STRIPE_WEBHOOK_SECRET is not set, so every webhook would be refused and payments "
+            "would be credited only when customers return to the app.",
+            critical=production,
+        ))
+    elif not webhook_secret.startswith("whsec_"):
+        problems.append(Problem(
+            "STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET should start with whsec_.",
+            critical=False,
+        ))
+    if production and len(_env_str("ANALYTICS_SALT", env)) < 16:
+        problems.append(Problem(
+            "ANALYTICS_SALT",
+            "ANALYTICS_SALT should be the app's value, at least 16 characters; purchase "
+            "events would otherwise be recorded under a different pseudonym.",
+            critical=False,
+        ))
+    return problems
+
+
 def validate(
     app_env: str | None = None,
     environ: Mapping[str, str] | None = None,
@@ -221,15 +276,7 @@ def validate(
             ))
         return problems
 
-    database_url = _env_str("DATABASE_URL", env)
-    if not database_url:
-        problems.append(Problem(
-            "DATABASE_URL",
-            "DATABASE_URL is not set, so accounts and purchases would be kept in a local file "
-            "that a restart can wipe. Set it to a PostgreSQL URL.",
-        ))
-    elif not database_url.lower().startswith(("postgresql://", "postgres://")):
-        problems.append(Problem("DATABASE_URL", "DATABASE_URL must start with postgresql://."))
+    problems += _database_url_problems(env)
 
     if _env_flag("REDPEN_DEV_MODE", environ=env):
         problems.append(Problem(

@@ -46,7 +46,7 @@
 
 - [ ] Create a web service from the repository. Build: `pip install -r requirements-webhook.txt`. Start: `uvicorn webhook_app:app --host 0.0.0.0 --port $PORT`. Health check path: `/health`.
 - [ ] Set `DATABASE_URL`, `STRIPE_WEBHOOK_SECRET`, `ANALYTICS_SALT` (the same value as the app), `APP_ENV`, and optionally `SENTRY_DSN`. For the test-mode stage use `APP_ENV=development` and the staging database; for live use `APP_ENV=production`. Production ignores test-mode events, and refuses a test Stripe key.
-  Verify: `https://<webhook-host>/health` returns `{"status": "ok", "database": "ok", "configured": true}`.
+  Verify: `https://<webhook-host>/health` returns `{"status": "ok", "database": "ok", "backend": "postgresql", "configured": true}`. With `APP_ENV=production` the service will not start without `DATABASE_URL` and `STRIPE_WEBHOOK_SECRET`; the host's log names the missing setting.
 
 ## 7. Stripe, test mode first
 
