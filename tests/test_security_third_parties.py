@@ -199,8 +199,11 @@ def test_the_concurrency_limit_holds_across_sessions(monkeypatch) -> None:
     monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
     fetch = FetchRecorder(delay=0.03)
     sessions = [
-        threading.Thread(target=verify_references, args=(references_to_search(4), fetch),
-                         kwargs={"max_workers": 4})
+        threading.Thread(
+            target=verify_references,
+            args=(references_to_search(4), fetch),
+            kwargs={"max_workers": 4},
+        )
         for _ in range(2)
     ]
     for session in sessions:

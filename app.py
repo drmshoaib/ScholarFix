@@ -44,6 +44,10 @@ from config import (
     DEV_MODE,
     FREE_TRIAL_WORDS,
     IS_PRODUCTION,
+    MAX_DOCX_UNPACKED_BYTES,
+    MAX_EXTRACTED_CHARS,
+    MAX_LATEX_BYTES,
+    MAX_PDF_PAGES,
     OPENAI_MODEL,
     REFERENCE_CHECKS_PER_HOUR,
     REWRITE_MAX_WORDS_PER_REQUEST,
@@ -83,7 +87,7 @@ from feedback.rewrite import (
     words_needed,
     words_to_charge,
 )
-from parsers import extract_document
+from parsers import DocumentTooLarge, extract_document
 from reports.docx_generator import generate_tracked_changes_docx
 from reports.pdf_generator import generate_clean_rewrite_pdf, generate_report_pdf
 from reports.report_generator import generate_markdown_report
@@ -112,10 +116,18 @@ LEGAL_PAGES = {
 CONTACT_MARKER = "{{CONTACT}}"
 
 # Limits on what is read from an upload. Streamlit refuses files over 25 MB itself; the check
-# here also covers a file that arrives some other way.
+# here also covers a file that arrives some other way. The parsers apply the limits on what a
+# file may unpack to (parsers/limits.py, set in config).
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MIN_DOCUMENT_WORDS = 20
-MAX_DOCUMENT_CHARS = 2_000_000
+MAX_DOCUMENT_CHARS = MAX_EXTRACTED_CHARS
+# Upload problem for each limit a parser can report (DocumentTooLarge.kind).
+TOO_LARGE_PROBLEMS = {
+    "pages": "too_many_pages",
+    "page": "page_too_complex",
+    "text": "too_long",
+    "archive": "unpacks_too_large",
+}
 # File types analytics may name; anything else is counted as "other".
 UPLOAD_TYPES = frozenset({"pdf", "docx", "tex"})
 
@@ -288,9 +300,29 @@ def upload_problem(kind: str, name: str, detail: int = 0) -> tuple[str, str]:
             "chapter at a time."
         )
     if kind == "too_long":
+        amount = f"about {detail:,} words" if detail else "more text"
         return "error", (
-            f"{name} holds about {detail:,} words, more than we can check in one go. "
+            f"{name} holds {amount}, more than we can check in one go. "
             "Upload one chapter or section at a time."
+        )
+    if kind == "too_many_pages":
+        return "error", (
+            f"{name} has {detail:,} pages, and we read up to {MAX_PDF_PAGES:,} at a time. "
+            "Upload one chapter or section at a time."
+        )
+    if kind == "page_too_complex":
+        return "error", (
+            f"One page of {name} holds far more drawing data than a page of text and figures "
+            "needs, so we stopped reading the file. A very detailed figure or a damaged file "
+            "usually causes this. Upload the Word or LaTeX version, or save the PDF again with "
+            "simpler figures."
+        )
+    if kind == "unpacks_too_large":
+        return "error", (
+            f"{name} unpacks to more than {MAX_DOCX_UNPACKED_BYTES // (1024 * 1024)} MB, which "
+            "is more than we can read. A Word file is compressed, and this one holds far more "
+            "than its size suggests, usually in large pictures or embedded files. Save a copy "
+            "without them, or upload one chapter at a time."
         )
     if kind == "scanned":
         return "warning", (
@@ -352,6 +384,11 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
         st.write("Extracting the text...")
         try:
             raw_text, check_text = extract_document(name, data)
+        except DocumentTooLarge as exc:
+            LOGGER.info("Upload over the %s limit (%s)", exc.kind, Path(name).suffix.lower())
+            raw_text = check_text = ""
+            pages = exc.actual or 0 if exc.kind == "pages" else 0
+            problem = (TOO_LARGE_PROBLEMS.get(exc.kind, "too_long"), pages)
         except Exception as exc:
             # The file name and the parser's message can quote the manuscript, so neither is
             # logged.
@@ -1446,8 +1483,16 @@ def render_bib_control() -> None:
         help="Every cited key is checked against the file.",
     )
     if bib_file:
+        data = bib_file.getvalue()
+        if len(data) > MAX_LATEX_BYTES:
+            st.error(
+                f"{md_text(bib_file.name)} is larger than {MAX_LATEX_BYTES // (1024 * 1024)} MB, "
+                "far more than the references of one manuscript need. Export a .bib file with "
+                "only the entries this manuscript cites, then upload that."
+            )
+            return
         st.session_state.bib_name = bib_file.name
-        st.session_state.bib_text = bib_file.getvalue().decode("utf-8", errors="replace")
+        st.session_state.bib_text = data.decode("utf-8", errors="replace")
         st.session_state.reference_results = []
         refresh_findings()
         st.rerun()

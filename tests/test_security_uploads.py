@@ -97,7 +97,6 @@ def minimal_pdf(content_stream: bytes) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="SEC-2: DOCX parts are decompressed with no size limit")
 def test_docx_zip_bomb_is_refused_before_it_is_decompressed() -> None:
     """A 0.2 MB DOCX whose image part inflates to 120 MB (about 800:1) must be refused.
 
@@ -179,7 +178,6 @@ def test_docx_entity_expansion_is_not_performed() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="SEC-2: no limit on the number of PDF pages")
 def test_pdf_with_thousands_of_pages_is_refused() -> None:
     """3,000 empty pages fit in about 20 kB; every page is still opened and read."""
     fitz = pytest.importorskip("fitz")
@@ -193,7 +191,6 @@ def test_pdf_with_thousands_of_pages_is_refused() -> None:
         extract_document("pages.pdf", data)
 
 
-@pytest.mark.xfail(strict=True, reason="SEC-2: extracted PDF text is not bounded")
 def test_pdf_flate_bomb_text_is_bounded() -> None:
     """A page stream that inflates to 2.6 million characters from a 6 kB file.
 
@@ -218,7 +215,6 @@ def test_pdf_flate_bomb_text_is_bounded() -> None:
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs SIGALRM (Unix only)")
-@pytest.mark.xfail(strict=True, reason="SEC-2: an oversized .tex goes to the LaTeX converter")
 def test_oversized_latex_is_refused_quickly() -> None:
     """A 6 MB .tex file (far beyond any manuscript) should be refused before conversion.
 
@@ -242,10 +238,6 @@ def test_oversized_latex_is_refused_quickly() -> None:
         signal.signal(signal.SIGALRM, previous)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-2: the macro expansion cap is checked only after a whole pass",
-)
 def test_macro_expansion_stays_within_its_cap() -> None:
     """Applies once the manuscripts workstream adds ``expand_text_macros``; skipped before.
 
@@ -334,3 +326,115 @@ def test_processing_writes_no_temporary_files(tmp_path: Path, monkeypatch) -> No
 
     assert os.listdir(temp_dir) == []
     assert os.listdir(work_dir) == []
+
+
+# ---------------------------------------------------------------------------
+# The limits themselves (SEC-2): each is checked before or while the file is read
+# ---------------------------------------------------------------------------
+
+
+def test_limits_have_generous_defaults() -> None:
+    import config
+
+    assert config.MAX_PDF_PAGES == 1_000
+    assert config.MAX_EXTRACTED_CHARS == MAX_EXTRACTED_CHARS
+    assert config.MAX_DOCX_UNPACKED_BYTES == 100 * 1024 * 1024
+    assert config.MAX_LATEX_BYTES == 5 * 1024 * 1024
+    assert config.MAX_MACRO_EXPANSION_CHARS == 5_000_000
+    assert config.MAX_PDF_PAGE_BYTES == 10 * 1024 * 1024
+
+
+def test_each_limit_names_itself() -> None:
+    from parsers import DocumentTooLarge
+
+    pytest.importorskip("fitz")
+    import fitz
+
+    document = fitz.open()
+    for _ in range(1_001):
+        document.new_page(width=10, height=10)
+    with pytest.raises(DocumentTooLarge) as pages:
+        extract_document("pages.pdf", document.tobytes(garbage=3, deflate=True))
+    assert (pages.value.kind, pages.value.limit, pages.value.actual) == ("pages", 1_000, 1_001)
+
+    with pytest.raises(DocumentTooLarge) as source:
+        extract_document("huge.tex", b"x" * (5 * 1024 * 1024 + 1))
+    assert source.value.kind == "text"
+
+
+def test_a_word_file_is_checked_against_its_declared_and_actual_sizes(monkeypatch) -> None:
+    """Over the total, over the number of parts, or one part packed far too tightly."""
+    pytest.importorskip("docx")
+    import config
+    from parsers import DocumentTooLarge, limits
+
+    ordinary = docx_bytes("An ordinary paragraph about tides. " * 200)
+    extract_document("ordinary.docx", ordinary)  # within every limit
+
+    monkeypatch.setattr(config, "MAX_DOCX_UNPACKED_BYTES", 20_000)
+    with pytest.raises(DocumentTooLarge) as total:
+        extract_document("ordinary.docx", ordinary)
+    assert total.value.kind == "archive"
+    monkeypatch.undo()
+
+    many_parts = rebuild_docx(
+        docx_bytes(),
+        add={
+            f"customXml/item{n}.xml": lambda part: part.write(b"<a/>")
+            for n in range(limits._MAX_DOCX_MEMBERS)
+        },
+    )
+    with pytest.raises(DocumentTooLarge):
+        extract_document("parts.docx", many_parts)
+
+    # 12 MB of zeros packs about 1,000 to 1: refused from the declared sizes alone.
+    tight = rebuild_docx(docx_bytes(), add={"word/media/zeros.bin": zero_bytes(12 << 20)})
+    opened = []
+    monkeypatch.setattr(limits.zipfile.ZipFile, "open", lambda *a, **k: opened.append(a))
+    with pytest.raises(DocumentTooLarge):
+        limits.check_docx_archive(tight)
+    assert not opened
+
+
+def test_a_damaged_word_file_that_hides_its_size_is_refused() -> None:
+    """A part that declares fewer bytes than it holds is read only to its declared size, then
+    refused as damaged, so python-docx never sees it."""
+    pytest.importorskip("docx")
+    data = bytearray(rebuild_docx(docx_bytes(), add={"word/media/a.bin": zero_bytes(2 << 20)}))
+    archive = zipfile.ZipFile(io.BytesIO(bytes(data)))
+    info = archive.getinfo("word/media/a.bin")
+    # Lower the declared size in the local header and the central directory.
+    for offset in (info.header_offset + 22, data.rfind(b"word/media/a.bin") - 46 + 24):
+        data[offset : offset + 4] = (1024).to_bytes(4, "little")
+
+    with pytest.raises(zipfile.BadZipFile, match="CRC"):
+        extract_document("hidden.docx", bytes(data))
+
+
+def test_a_pdf_page_that_unpacks_too_far_is_refused_before_it_is_laid_out(monkeypatch) -> None:
+    pytest.importorskip("fitz")
+    import config
+    from parsers import DocumentTooLarge, pdf_parser
+
+    monkeypatch.setattr(config, "MAX_PDF_PAGE_BYTES", 1_000_000)
+    laid_out = []
+    monkeypatch.setattr(pdf_parser, "_read_lines", lambda page: laid_out.append(page) or ([], 0))
+    line = b"BT /F1 1 Tf 0 0 Td (" + b"a" * 1000 + b") Tj ET\n"
+
+    with pytest.raises(DocumentTooLarge) as refused:
+        extract_document("bomb.pdf", minimal_pdf(line * 2_600))
+    assert refused.value.kind == "page" and not laid_out
+
+    extract_document("small.pdf", minimal_pdf(line * 10))  # an ordinary page is read
+    assert laid_out
+
+
+def test_macro_expansion_stops_as_soon_as_it_passes_the_cap(monkeypatch) -> None:
+    pytest.importorskip("pylatexenc")
+    from parsers import DocumentTooLarge, tex_parser
+
+    assert tex_parser.expand_text_macros("\\x and \\x{}", {"x": "ours"}) == ("ours and ours", 2)
+    monkeypatch.setattr(tex_parser, "_MAX_EXPANDED_LENGTH", 1_000)
+    with pytest.raises(DocumentTooLarge):
+        tex_parser.expand_text_macros("\\x " * 100, {"x": "y" * 20})
+    assert tex_parser.expand_text_macros("\\x " * 10, {"x": "y" * 20})[1] == 10

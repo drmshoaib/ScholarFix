@@ -23,6 +23,9 @@ from dataclasses import dataclass, field
 
 from pylatexenc.latex2text import LatexNodes2Text, MacroTextSpec, get_default_latex_context_db
 
+import config
+from parsers.limits import DocumentTooLarge
+
 _INPUT_RE = re.compile(
     r"\\(?P<command>input|include|subfile|subimport|import|includefrom|inputfrom)\*?"
     r"(?:\s*\{(?P<dir>[^{}]*)\})?\s*\{(?P<name>[^{}]+)\}"
@@ -49,7 +52,8 @@ _NOT_TEXT_RE = re.compile(
     r"(?:\[[^\]]*\])*\s*\{[^{}]*\}"
 )
 _MAX_MACRO_PASSES = 3
-_MAX_EXPANDED_LENGTH = 5_000_000
+# Longest the source may grow to through macro expansion (SEC-2); see config.
+_MAX_EXPANDED_LENGTH = config.MAX_MACRO_EXPANSION_CHARS
 _STANDARD_INPUTS = {"glyphtounicode", "glyphtounicode.tex"}
 
 
@@ -117,23 +121,41 @@ def text_macros(source: str) -> dict[str, str]:
 
 
 def expand_text_macros(body: str, macros: dict[str, str]) -> tuple[str, int]:
-    """Substitute simple macros in ``body``. Returns the text and the number of substitutions."""
+    """Substitute simple macros in ``body``. Returns the text and the number of substitutions.
+
+    The length the text will have is added up substitution by substitution, and
+    ``DocumentTooLarge`` is raised as soon as it would pass ``_MAX_EXPANDED_LENGTH``, so a
+    macro used many times cannot build a huge string first (SEC-2).
+    """
     if not macros:
         return body, 0
     pattern = re.compile(
         r"\\(" + "|".join(re.escape(name) for name in sorted(macros, key=len, reverse=True))
         + r")(?![A-Za-z@])(?:\{\}|\\ )?"
     )
+
     def replace(match: re.Match) -> str:
         # A control space after the macro ("\\ours\\ here") stands for a space.
         return macros[match.group(1)] + (" " if match.group().endswith("\\ ") else "")
 
     total = 0
     for _ in range(_MAX_MACRO_PASSES):
-        body, count = pattern.subn(replace, body)
-        total += count
-        if not count or len(body) > _MAX_EXPANDED_LENGTH:
+        pieces: list[str] = []
+        length = len(body)
+        last = 0
+        for match in pattern.finditer(body):
+            replacement = replace(match)
+            length += len(replacement) - (match.end() - match.start())
+            if length > _MAX_EXPANDED_LENGTH:
+                raise DocumentTooLarge("text", _MAX_EXPANDED_LENGTH)
+            pieces.append(body[last : match.start()])
+            pieces.append(replacement)
+            last = match.end()
+        if not pieces:
             break
+        pieces.append(body[last:])
+        body = "".join(pieces)
+        total += len(pieces) // 2
     return body, total
 
 

@@ -6,7 +6,16 @@ from io import BytesIO
 from pathlib import Path
 from typing import NamedTuple
 
+from parsers.limits import DocumentTooLarge, check_text_length
 from parsers.quality import ExtractionQuality
+
+__all__ = [
+    "DocumentTooLarge",
+    "ExtractedDocument",
+    "extract_document",
+    "extract_document_with_quality",
+    "source_kind",
+]
 
 SOURCE_KINDS = {".pdf": "pdf", ".docx": "docx", ".tex": "tex"}
 
@@ -40,6 +49,10 @@ def extract_document_with_quality(name: str, data: bytes) -> ExtractedDocument:
     LaTeX it is the raw source, because plain-text conversion removes
     ``\\cite`` keys and math delimiters. ``quality`` says whether findings
     drawn from the text can be presented without a caveat.
+
+    Raises ``DocumentTooLarge`` when the file is over one of the limits in
+    ``parsers.limits``: too many pages, too much text, or a Word file that
+    unpacks to too much. Each limit is checked before or while the file is read.
     """
     kind = source_kind(name)
     if kind == "pdf":
@@ -47,6 +60,7 @@ def extract_document_with_quality(name: str, data: bytes) -> ExtractedDocument:
         from parsers.quality import assess_pdf
 
         extraction = extract_pdf(data)
+        check_text_length(len(extraction.text))
         quality = assess_pdf(extraction.text, extraction.pages, extraction.repeated_lines_removed)
         return ExtractedDocument(extraction.text, extraction.text, quality)
     if kind == "docx":
@@ -54,13 +68,17 @@ def extract_document_with_quality(name: str, data: bytes) -> ExtractedDocument:
         from parsers.quality import assess_docx
 
         text = extract_docx(BytesIO(data)).text
+        check_text_length(len(text))
         return ExtractedDocument(text, text, assess_docx(text))
 
+    from parsers.limits import check_latex_source
     from parsers.quality import assess_tex
     from parsers.tex_parser import decode_source, extract_tex
 
+    check_latex_source(data)
     source, decoding_problems = decode_source(data)
     extraction = extract_tex(source)
+    check_text_length(len(extraction.text))
     quality = assess_tex(
         extraction.text,
         missing_inputs=extraction.missing_inputs,

@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
 
 from docx import Document
 from lxml import etree
 
+from parsers.limits import check_docx_archive
 from parsers.text_cleanup import normalise_characters, to_superscript
 
 EQUATION_PLACEHOLDER = "[equation]"
@@ -198,8 +201,14 @@ def _notes(document, reltype: str, tag: str) -> dict[str, etree._Element]:
 
 
 def extract_docx(file) -> DocxExtraction:
-    """Extract the text of a DOCX-like uploaded file object."""
-    document = Document(file)
+    """Extract the text of a DOCX-like uploaded file object.
+
+    The archive's sizes are checked before python-docx reads it, because python-docx loads
+    every part into memory (SEC-2); ``DocumentTooLarge`` is raised for a file over the limit.
+    """
+    data = file.read() if hasattr(file, "read") else Path(file).read_bytes()
+    check_docx_archive(data)
+    document = Document(BytesIO(data))
     reader = _Reader(
         _notes(document, _FOOTNOTES_REL, "footnote"),
         _notes(document, _ENDNOTES_REL, "endnote"),

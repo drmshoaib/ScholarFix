@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 
 import fitz  # PyMuPDF
 
+import config
+from parsers.limits import DocumentTooLarge, check_pdf_page_content
 from parsers.text_cleanup import join_hyphenated_lines, normalise_characters, to_superscript
 
 # Ligatures are expanded by MuPDF when this flag is absent; images are not needed.
@@ -356,15 +358,27 @@ def _tidy(lines: list[str]) -> str:
 
 
 def extract_pdf(data: bytes) -> PdfExtraction:
-    """Extract text from PDF bytes, in reading order, with per-page facts."""
+    """Extract text from PDF bytes, in reading order, with per-page facts.
+
+    Raises ``DocumentTooLarge`` (SEC-2) before reading a document with more pages than
+    ``MAX_PDF_PAGES``, before laying out a page whose drawing instructions unpack to more
+    than ``MAX_PDF_PAGE_BYTES``, and as soon as the text read passes ``MAX_EXTRACTED_CHARS``.
+    """
     with fitz.open(stream=data, filetype="pdf") as document:
+        if document.page_count > config.MAX_PDF_PAGES:
+            raise DocumentTooLarge("pages", config.MAX_PDF_PAGES, document.page_count)
         raw_pages: list[list[_Line]] = []
         widths: list[float] = []
         heights: list[float] = []
         coverage: list[float] = []
         rotated = 0
+        characters = 0
         for page in document:
+            check_pdf_page_content(document, page)
             lines, page_rotated = _read_lines(page)
+            characters += sum(len(span.text) for line in lines for span in line.spans)
+            if characters > config.MAX_EXTRACTED_CHARS:
+                raise DocumentTooLarge("text", config.MAX_EXTRACTED_CHARS)
             raw_pages.append(lines)
             widths.append(page.rect.width)
             heights.append(page.rect.height)

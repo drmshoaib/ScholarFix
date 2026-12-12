@@ -342,6 +342,23 @@ OPENAI_MAX_RETRIES = _env_int("OPENAI_MAX_RETRIES", 2)
 # Most words one rewrite (one press of "Suggest a rewrite") may send, as a cost guard.
 REWRITE_MAX_WORDS_PER_REQUEST = _env_int("REWRITE_MAX_WORDS_PER_REQUEST", 3000)
 
+# Upload limits (SEC-2). Streamlit refuses uploads over 25 MB (.streamlit/config.toml); these
+# bound what a file may unpack to, and are checked while it is read. Each is generous for a long
+# thesis: a 300-page thesis has about 100,000 words, or 650,000 characters.
+MAX_PDF_PAGES = _env_int("MAX_PDF_PAGES", 1000)
+# Characters of extracted text: about 300,000 words.
+MAX_EXTRACTED_CHARS = _env_int("MAX_EXTRACTED_CHARS", 2_000_000)
+# What the parts of a Word file may unpack to in total, in MB. Pictures are stored packed, so a
+# 25 MB file of pictures unpacks to little more than 25 MB.
+MAX_DOCX_UNPACKED_BYTES = _env_int("MAX_DOCX_UNPACKED_MB", 100) * 1024 * 1024
+# LaTeX source, in MB, refused before it is decoded. A whole thesis in one file is about 2 MB.
+MAX_LATEX_BYTES = _env_int("MAX_LATEX_MB", 5) * 1024 * 1024
+# Characters of LaTeX source once simple macros are expanded, checked as each one is expanded.
+MAX_MACRO_EXPANSION_CHARS = _env_int("MAX_MACRO_EXPANSION_CHARS", 5_000_000)
+# Drawing instructions of one PDF page once unpacked, in MB. A page of text needs well under
+# 1 MB; detailed vector maps and plots a few MB.
+MAX_PDF_PAGE_BYTES = _env_int("MAX_PDF_PAGE_MB", 10) * 1024 * 1024
+
 # Reference verification. Each run looks up to 50 references in Crossref, so a visitor may
 # start this many runs an hour in one session (SEC-5). The pace of requests across all sessions
 # follows Crossref's pool limits; see feedback.reference_checker. Set CROSSREF_MAILTO to a
