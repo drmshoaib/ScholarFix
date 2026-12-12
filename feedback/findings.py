@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from feedback.citation_checker import CitationReport, split_reference_list
 from utils.sections import extract_section, section_at
 from utils.text_metrics import split_sentences
+
+if TYPE_CHECKING:
+    from parsers.quality import ExtractionQuality
 
 SEVERITIES = ("high", "medium", "low")
 SEVERITY_LABELS = {
@@ -20,6 +24,13 @@ SEVERITY_LABELS = {
     "medium": "Worth checking",
     "low": "Suggestions",
 }
+CONFIDENCES = ("high", "medium", "low")
+CONFIDENCE_LABELS = {
+    "high": "",
+    "medium": "Probably right; check before changing anything",
+    "low": "Uncertain; treat as a prompt to look",
+}
+EXTRACTION_CATEGORY = "Reading the file"
 
 LONG_SENTENCE_WORDS = 40
 VERY_LONG_SENTENCE_WORDS = 60
@@ -66,9 +77,37 @@ _ALLOWED_REPEATS = {"that", "had", "is", "very", "so", "bye", "no"}
 _ACRONYM_RE = re.compile(r"\b[A-Z]{2,5}s?\b")
 _COMMON_ACRONYMS = {
     "USA", "UK", "EU", "UN", "US", "PDF", "DNA", "RNA", "DOI", "ISBN", "ISSN", "URL", "HTTP",
-    "HTTPS", "PHD", "MSC", "BSC", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
-    "OK", "AM", "PM", "AD", "BC", "CEO", "IEEE", "ACM", "NASA", "MIT", "ID", "TV", "AI",
+    "HTTPS", "PHD", "MSC", "BSC", "OK", "AM", "PM", "AD", "BC", "BCE", "CE", "CEO", "IEEE",
+    "ACM", "NASA", "MIT", "ID", "TV", "AI", "SD", "SE", "CI", "UTC", "GMT", "AU", "GPS", "CPU",
+    "GPU", "RAM", "USB", "LED", "UV", "HTML", "XML", "JSON", "CSV", "API", "SQL", "ISO", "SI",
+    "MB", "GB", "TB", "KB", "WHO", "NHS", "HIV", "AIDS", "COVID", "SARS", "LGBT", "LGBTQ",
 }  # fmt: skip
+# Ordinary words written in capitals for emphasis or in search strings ("AND", "NOT").
+_CAPITALISED_WORDS = {
+    "A", "AN", "AND", "OR", "NOT", "NO", "YES", "THE", "ALL", "ANY", "FOR", "BUT", "WITH",
+    "FROM", "INTO", "ONLY", "ONE", "TWO", "NEW", "OLD", "HIGH", "LOW", "TRUE", "FALSE", "IF",
+    "THEN", "ELSE", "END", "IS", "ARE", "WAS", "BE", "TO", "OF", "IN", "ON", "AT", "BY", "AS",
+    "IT", "WE", "DO", "SO", "UP", "OUT", "NOTE", "NB", "PS", "ET", "AL",
+}  # fmt: skip
+_ROMAN_NUMERAL_RE = re.compile(r"^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$")
+# E-mail addresses start matching only at the start of a token, which keeps the scan linear.
+_NOT_PROSE_RE = re.compile(
+    r"(?<!\S)[^\s@]*@\S+|https?://\S+|www\.\S+|\b10\.\d{4,9}/\S+|\b(?:doi|DOI):\s*\S+"
+)
+_BACK_MATTER_HEADING_RE = re.compile(
+    r"^[ \t]*(?:§+[ \t]*)?(?:\d+\.?[ \t]+)?(?:acknowledge?ments?|funding(?: information)?"
+    r"|author contributions?|conflicts? of interest|competing interests?|declarations?"
+    r"|data availability(?: statement)?|ethics(?: statement)?)[ \t]*:?[ \t]*$",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+_APPENDIX_HEADING_RE = re.compile(
+    r"^[ \t]*(?:§+[ \t]*)?(?:Appendix|APPENDIX|Appendices|APPENDICES)\b", flags=re.MULTILINE
+)
+_LATEX_ACRONYM_RE = re.compile(
+    r"\\newacronym\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*\{([^{}]*)\}"
+    r"|\\acro\s*\{([^{}]*)\}"
+    r"|\\DeclareAcronym\s*\{[^{}]*\}\s*\{[^{}]*short\s*=\s*([^,}]*)"
+)
 
 
 @dataclass(frozen=True)
@@ -81,7 +120,12 @@ class Quote:
 
 @dataclass(frozen=True)
 class Finding:
-    """One item of feedback for the author."""
+    """One item of feedback for the author.
+
+    ``confidence`` says how sure the check is that the problem is real:
+    ``high`` when the evidence is unambiguous, ``medium`` or ``low`` when a
+    pattern could also be something else or the text was not read cleanly.
+    """
 
     severity: str
     category: str
@@ -89,6 +133,7 @@ class Finding:
     detail: str = ""
     quotes: tuple[Quote, ...] = ()
     suggestion: str = ""
+    confidence: str = "high"
 
 
 def _shorten(text: str, limit: int = _MAX_QUOTE_CHARS) -> str:
@@ -108,18 +153,43 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else plural or singular + 's'}"
 
 
+def _lower(severity: str) -> str:
+    return SEVERITIES[min(SEVERITIES.index(severity) + 1, len(SEVERITIES) - 1)]
+
+
+def _with_note(detail: str, note: str) -> str:
+    return f"{detail} {note}".strip() if note not in detail else detail
+
+
 def citation_findings(report: CitationReport) -> list[Finding]:
-    """Findings for each citation issue in the report."""
+    """Findings for each citation issue in the report.
+
+    An issue recorded with less than high confidence is reported one step
+    less severely, with a note saying why.
+    """
     findings = []
-    for kind, message in zip(report.issue_kinds, report.issues, strict=True):
+    confidences = report.issue_confidence or ["high"] * len(report.issues)
+    for kind, message, confidence in zip(
+        report.issue_kinds, report.issues, confidences, strict=True
+    ):
         severity, title, suggestion = _CITATION_FINDINGS[kind]
+        detail = message
+        if confidence != "high":
+            severity = _lower(severity)
+            if report.numeric_from_superscripts and kind in ("missing", "uncited"):
+                detail = _with_note(
+                    detail,
+                    "Citations were read from superscript numbers, which can also be "
+                    "footnote markers or numbers lost in conversion.",
+                )
         findings.append(
             Finding(
                 severity=severity,
                 category="Citations",
                 title=title,
-                detail=message,
+                detail=detail,
                 suggestion=suggestion,
+                confidence=confidence,
             )
         )
     return findings
@@ -166,28 +236,77 @@ def long_sentence_finding(body: str) -> Finding | None:
 def repeated_word_finding(body: str) -> Finding | None:
     """Flag accidental repetitions such as "the the"."""
     quotes = []
+    count = 0
     for match in _REPEATED_WORD_RE.finditer(body):
         if match.group(1).lower() in _ALLOWED_REPEATS:
             continue
-        start, end = max(match.start() - 45, 0), min(match.end() + 45, len(body))
-        snippet = " ".join(body[start:end].split())
-        quotes.append(Quote(text=f"…{snippet}…", location=_location(body, match.group())))
-    if not quotes:
+        count += 1
+        if len(quotes) < _MAX_QUOTES:
+            start, end = max(match.start() - 45, 0), min(match.end() + 45, len(body))
+            snippet = " ".join(body[start:end].split())
+            location = section_at(body, match.start()) or ""
+            quotes.append(Quote(text=f"…{snippet}…", location=location))
+    if not count:
         return None
     return Finding(
         severity="medium",
         category="Clarity",
-        title=f"{_plural(len(quotes), 'repeated word')}",
+        title=f"{_plural(count, 'repeated word')}",
         detail="The same word appears twice in a row.",
         quotes=tuple(quotes[:_MAX_QUOTES]),
         suggestion="Delete the repeated word.",
     )
 
 
-def acronym_finding(body: str) -> Finding | None:
-    """Flag acronyms used repeatedly but never introduced in brackets."""
+def _acronym_scope(body: str) -> str:
+    """The prose to scan for acronyms: no title block, back matter, addresses or links."""
+    abstract = re.search(r"^[ \t]*(?:§+[ \t]*)?abstract\b", body, flags=re.IGNORECASE | re.M)
+    if abstract and abstract.start() < 0.25 * len(body):
+        body = body[abstract.start() :]  # author names and affiliations come before it
+    # Acknowledgements and declarations run to the end of the body or to an appendix.
+    back = _BACK_MATTER_HEADING_RE.search(body)
+    if back:
+        appendix = _APPENDIX_HEADING_RE.search(body, back.end())
+        body = body[: back.start()] + (body[appendix.start() :] if appendix else "")
+    return _NOT_PROSE_RE.sub(" ", body)
+
+
+def _is_defined(acronym: str, body: str) -> bool:
+    """Whether the text introduces the acronym, in any of the usual ways."""
+    escaped = re.escape(acronym)
+    patterns = (
+        rf"\((?:[^()]{{0,40}}[\s,;:])?(?:hereafter|henceforth|herein|here|i\.e\.|or)?[\s,]*"
+        rf"{escaped}s?\s*[),;]",
+        rf"\b{escaped}s?\s+\(",
+        rf"\b(?:called|termed|known as|referred to as|abbreviated(?: as)?|denoted(?: by)?)"
+        rf"\s+(?:the\s+)?{escaped}\b",
+        rf"^[ \t]*{escaped}s?\s*(?:[:=\u2013\u2014]|\s-\s)",
+        rf"\b{escaped}\s+(?:stands for|is short for|is an abbreviation)",
+    )
+    return any(re.search(pattern, body, flags=re.MULTILINE) for pattern in patterns)
+
+
+def latex_defined_acronyms(source: str) -> set[str]:
+    """Acronyms defined with the ``glossaries`` or ``acro`` packages in LaTeX source."""
+    defined = set()
+    for match in _LATEX_ACRONYM_RE.finditer(source or ""):
+        value = next((group for group in match.groups() if group), "").strip()
+        if value:
+            defined.add(value)
+    return defined
+
+
+def acronym_finding(body: str, defined: set[str] | None = None) -> Finding | None:
+    """Flag acronyms used repeatedly but never introduced.
+
+    Roman numerals, ordinary words in capitals ("NOT"), units and widely known
+    abbreviations are left out, as are the title block, acknowledgements and
+    funding statements, e-mail addresses, links and DOIs. ``defined`` lists
+    acronyms defined elsewhere, such as in a LaTeX glossary.
+    """
+    scope = _acronym_scope(body)
     counts: Counter[str] = Counter()
-    for line in body.splitlines():
+    for line in scope.splitlines():
         letters = [char for char in line if char.isalpha()]
         if letters and all(char.isupper() for char in letters):
             continue  # an upper-case heading, not an acronym
@@ -197,8 +316,12 @@ def acronym_finding(body: str) -> Finding | None:
         acronym
         for acronym, count in counts.items()
         if count >= 2
+        and len(acronym) >= 2
         and acronym not in _COMMON_ACRONYMS
-        and not re.search(rf"\({re.escape(acronym)}s?\)|\b{re.escape(acronym)}s?\s+\(", body)
+        and acronym not in _CAPITALISED_WORDS
+        and acronym not in (defined or set())
+        and not _ROMAN_NUMERAL_RE.match(acronym)
+        and not _is_defined(acronym, body)
     ]
     if not undefined:
         return None
@@ -210,6 +333,7 @@ def acronym_finding(body: str) -> Finding | None:
         title=f"{_plural(len(undefined), 'acronym')} never spelled out",
         detail=f"Used more than once without a definition in brackets: {shown}{more}.",
         suggestion='Spell each one out at first use, for example "finite element method (FEM)".',
+        confidence="medium",
     )
 
 
@@ -246,32 +370,130 @@ def math_findings(math_issues: list[str]) -> list[Finding]:
     ]
 
 
+_QUALITY_NOTE = (
+    "The text was not read cleanly from the file, so check this against your manuscript "
+    "before acting on it."
+)
+
+
+def extraction_finding(quality: ExtractionQuality) -> Finding | None:
+    """A finding that explains an extraction problem, or ``None`` if the text is good."""
+    if quality is None or quality.level == "good":
+        return None
+    if quality.source == "tex":
+        suggestion = (
+            "Paste the included files into the main .tex file and upload it again, or upload "
+            "a Word version, so that every part of the manuscript is checked."
+        )
+    elif quality.source == "docx":
+        suggestion = "Check the extracted text below. If it is garbled, upload a LaTeX version."
+    else:
+        suggestion = (
+            "Upload the Word or LaTeX version of the manuscript. PDFs, especially scanned or "
+            "two-column ones, often lose text when they are read."
+        )
+    reasons = " ".join(quality.reasons)
+    return Finding(
+        severity="medium",
+        category=EXTRACTION_CATEGORY,
+        title=quality.summary(),
+        detail=(f"{reasons} Findings that depend on the text are shown as less certain.").strip(),
+        suggestion=suggestion,
+        confidence="high",
+    )
+
+
+def apply_extraction_quality(
+    findings: list[Finding], quality: ExtractionQuality | None
+) -> list[Finding]:
+    """Soften findings drawn from text that was not read cleanly.
+
+    With a fair or poor rating, nothing is presented as a definite must-fix:
+    high findings become medium, with a note. With a poor rating, medium
+    clarity findings (which broken text produces easily) become low. A
+    finding that explains the extraction problem is added first.
+    """
+    if quality is None or quality.level == "good":
+        return findings
+    confidence = "low" if quality.level == "poor" else "medium"
+    softened = []
+    for finding in findings:
+        if finding.category == EXTRACTION_CATEGORY:
+            softened.append(finding)
+            continue
+        weaker = CONFIDENCES[
+            max(CONFIDENCES.index(finding.confidence), CONFIDENCES.index(confidence))
+        ]
+        broken_prose = quality.level == "poor" and finding.category == "Clarity"
+        if finding.severity == "high" or (broken_prose and finding.severity == "medium"):
+            finding = replace(
+                finding,
+                severity=_lower(finding.severity),
+                detail=_with_note(finding.detail, _QUALITY_NOTE),
+                confidence=weaker,
+            )
+        else:
+            finding = replace(finding, confidence=weaker)
+        softened.append(finding)
+    notice = extraction_finding(quality)
+    return ([notice] if notice else []) + softened
+
+
 def build_findings(
     text: str,
     citation_report: CitationReport,
     math_issues: list[str] | None = None,
     extra: list[Finding] | None = None,
     check_abstract_length: bool = True,
+    *,
+    quality: ExtractionQuality | None = None,
+    check_text: str | None = None,
+    source_kind: str | None = None,
+    bib_text: str | None = None,
 ) -> list[Finding]:
     """Run the prose checks on ``text`` and merge them with the other checks.
 
     ``extra`` carries findings from optional checks (reference verification,
     journal requirements). ``check_abstract_length`` is switched off when a
-    journal limit for the abstract is being checked instead. Findings are
-    returned most severe first.
+    journal limit for the abstract is being checked instead.
+
+    The keyword arguments are optional. ``check_text`` (the LaTeX source for a
+    .tex upload, otherwise the extracted text) together with ``source_kind``
+    (``"pdf"``, ``"docx"`` or ``"tex"``) switches on the integrity checks in
+    ``feedback.integrity``: figure, table and equation references, caption
+    numbering, DOI syntax, duplicate references, reference formatting and
+    spelling consistency. ``bib_text`` is the uploaded .bib file, if any.
+    ``quality`` is the extraction rating; when it is not good, findings are
+    softened and a finding explaining the problem is added.
+
+    Findings are returned most severe first.
     """
     body, _references = split_reference_list(text)
     findings = citation_findings(citation_report)
     findings.extend(extra or [])
+    if check_text is not None and source_kind:
+        from feedback.integrity import integrity_findings
+
+        findings.extend(
+            integrity_findings(
+                text,
+                check_text,
+                source_kind=source_kind,
+                bib_text=bib_text or "",
+                quality=quality,
+            )
+        )
+    defined = latex_defined_acronyms(check_text) if source_kind == "tex" and check_text else None
     for finding in (
         abstract_finding(body) if check_abstract_length else None,
         long_sentence_finding(body),
         repeated_word_finding(body),
-        acronym_finding(body),
+        acronym_finding(body, defined),
     ):
         if finding:
             findings.append(finding)
     findings.extend(math_findings(math_issues or []))
+    findings = apply_extraction_quality(findings, quality)
     return sorted(findings, key=lambda finding: SEVERITIES.index(finding.severity))
 
 

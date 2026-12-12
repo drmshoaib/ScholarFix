@@ -14,7 +14,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from bibtex.bib_matcher import extract_bibitem_keys
-from feedback.citation_checker import CitationReport, reference_list_numbers, split_reference_list
+from feedback.citation_checker import (
+    CitationReport,
+    reference_list_numbers,
+    split_back_matter,
+    split_reference_list,
+)
 from feedback.findings import Finding
 from utils.sections import extract_section, latex_sections
 
@@ -25,21 +30,45 @@ SECTION_PATTERNS = {
     "Abstract": r"abstract|summary",
     "Keywords": r"key\s?words",
     "Introduction": r"introduction|background",
-    "Methods": r"methods?|methodology|materials and methods|experimental(?: section)?",
-    "Results": r"results(?: and discussion)?|findings",
-    "Discussion": r"(?:results and )?discussion",
-    "Conclusion": r"conclusions?|concluding remarks",
-    "Acknowledgements": r"acknowledge?ments?",
-    "References": r"references|bibliography|works cited|literature cited",
-    "Data availability statement": r"data(?: and code)? availability|availability of data",
-    "Conflict of interest statement": (
-        r"conflicts? of interests?|competing interests?|declaration of (?:competing )?interests?"
+    "Methods": (
+        r"methods?|methodology|materials and methods|methods and materials"
+        r"|(?:data|model|theory|study area|patients|participants)(?:,? and | & )methods?"
+        r"|experimental(?: section| design| procedures?| details| setup)?"
     ),
-    "Funding statement": r"funding",
+    "Results": r"results(?: and (?:discussion|analysis))?|findings",
+    "Discussion": r"(?:results and )?discussion(?: and conclusions?)?",
+    "Conclusion": (
+        r"conclusions?(?: and (?:outlook|future work|perspectives|recommendations))?"
+        r"|(?:summary|discussion) and conclusions?|concluding remarks|final remarks"
+    ),
+    "Acknowledgements": r"acknowledge?ments?",
+    "References": r"references|bibliography|works cited|literature cited|reference list",
+    "Data availability statement": (
+        r"(?:code and )?data(?: and (?:code|software|materials))? availability(?: statement)?"
+        r"|availability of (?:data|data and materials)|data accessibility(?: statement)?"
+        r"|data sharing(?: statement)?|open research(?: statement)?"
+    ),
+    "Conflict of interest statement": (
+        r"conflicts? of interests?(?: statement)?|competing (?:financial )?interests?"
+        r"|declarations? of (?:competing )?interests?|disclosure statement"
+    ),
+    "Funding statement": (
+        r"funding(?: (?:information|sources?|statement))?|sources? of funding|financial support"
+    ),
 }
 _STATEMENTS = {"Data availability statement", "Conflict of interest statement"}
-_HEADING_PREFIX = r"^[ \t]*(?:§+[ \t]*)?(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]+)?"
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\u2019\-]*")
+# Funding is often stated in the acknowledgements rather than under its own heading.
+_FUNDING_PROSE_RE = re.compile(
+    r"\b(?:funded by|funding (?:from|by|was provided)|financial(?:ly)? support(?:ed)?|"
+    r"supported by (?:a |the )?(?:grant|award|fellowship))",
+    flags=re.IGNORECASE,
+)
+_HEADING_PREFIX = r"^[ \t]*(?:§+[ \t]*)?(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*\|?[ \t]+)?"
+# A word is what a word processor counts: a run of characters between spaces that has a
+# letter or a digit in it. Punctuation on its own (an en dash, "=") is not a word.
+_HAS_WORD_CHARACTER_RE = re.compile(r"[^\W_]")
+# Over a limit by no more than this share is reported as "slightly over".
+NEAR_LIMIT_SHARE = 0.05
 _LATEX_MARKUP_RE = re.compile(r"\$[^$]*\$|(?<!\\)%.*|\\[A-Za-z@]+\*?(?:\[[^\]]*\])*")
 
 
@@ -101,7 +130,7 @@ def load_profiles(path: Path) -> dict[str, JournalRequirements]:
 
 
 def _count_words(text: str) -> int:
-    return len(_WORD_RE.findall(text))
+    return sum(1 for token in text.split() if _HAS_WORD_CHARACTER_RE.search(token))
 
 
 def sections_present(text: str, source: str = "") -> set[str]:
@@ -120,6 +149,8 @@ def sections_present(text: str, source: str = "") -> set[str]:
             found.add(name)
         elif name in _STATEMENTS and re.search(rf"\b(?:{pattern})\b", text, flags=re.IGNORECASE):
             found.add(name)
+        elif name == "Funding statement" and _FUNDING_PROSE_RE.search(text):
+            found.add(name)
     if "\\begin{abstract}" in source:
         found.add("Abstract")
     if re.search(r"\\begin\{thebibliography\}|\\bibliography\s*\{|\\printbibliography", source):
@@ -132,9 +163,15 @@ def manuscript_facts(
     citation_report: CitationReport,
     source: str = "",
 ) -> ManuscriptFacts:
-    """Measure the manuscript. ``source`` is the LaTeX source for a ``.tex`` upload."""
+    """Measure the manuscript. ``source`` is the LaTeX source for a ``.tex`` upload.
+
+    The main-text count excludes the abstract, the reference list and anything
+    after it (appendices, figure legends, supplementary material), as most
+    journals do.
+    """
     is_latex = bool(source)
     body, reference_list = split_reference_list(text)
+    before_references, _list, _tail = split_back_matter(text)
 
     abstract, found = extract_section(body, "abstract", max_chars=50_000)
     abstract_words: int | None = _count_words(abstract) if found else None
@@ -160,7 +197,9 @@ def manuscript_facts(
         reference_count = len(numbers) or None
         bibliography_words = 0
 
-    main_words = max(_count_words(body) - (abstract_words or 0) - bibliography_words, 0)
+    main_words = max(
+        _count_words(before_references) - (abstract_words or 0) - bibliography_words, 0
+    )
     return ManuscriptFacts(
         abstract_words=abstract_words,
         main_text_words=main_words,
@@ -172,13 +211,24 @@ def manuscript_facts(
     )
 
 
-def _over_limit(label: str, value: int, limit: int, unit: str, action: str) -> Finding:
+def _over_limit(
+    label: str, value: int, limit: int, unit: str, action: str, approximate: bool = False
+) -> Finding:
+    """A limit exceeded. An approximate count only slightly over the limit is medium."""
+    near = approximate and value - limit <= max(NEAR_LIMIT_SHARE * limit, 1)
+    detail = f"That is {value - limit:,} over."
+    if near:
+        detail += (
+            " Word counts differ a little between tools, so check the count in your editor "
+            "before cutting."
+        )
     return Finding(
-        severity="high",
+        severity="medium" if near else "high",
         category="Journal requirements",
         title=f"{label}: {value:,} {unit}, and the limit is {limit:,}",
-        detail=f"That is {value - limit:,} over.",
+        detail=detail,
         suggestion=action,
+        confidence="medium" if near else "high",
     )
 
 
@@ -204,6 +254,7 @@ def journal_findings(
                         requirements.abstract_words,
                         "words",
                         "Shorten the abstract to fit.",
+                        approximate=True,
                     )
                 )
 
@@ -218,8 +269,9 @@ def journal_findings(
                     facts.main_text_words,
                     requirements.main_text_words,
                     "words",
-                    "Cut the text to fit. The count excludes the abstract and the reference "
-                    "list, and is approximate for PDF uploads.",
+                    "Cut the text to fit. The count excludes the abstract, the reference "
+                    "list and anything after it, and is approximate for PDF uploads.",
+                    approximate=True,
                 )
             )
 

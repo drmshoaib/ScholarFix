@@ -295,3 +295,61 @@ def test_build_findings_merges_extra_and_skips_generic_abstract_check() -> None:
     assert categories[0] == "Journal requirements"
     assert "Structure" not in categories
     assert any(f.category == "Structure" for f in build_findings(long_abstract, report))
+
+
+def test_section_headings_in_common_variants() -> None:
+    text = (
+        "1 | INTRODUCTION\nText.\n\n2 Data and Methods\nText.\n\n"
+        "5 Summary and conclusions\nText.\n\nCode and data availability\nOn request.\n\n"
+        "Acknowledgements\nThis work was funded by the Synthetic Research Council.\n"
+    )
+
+    found = sections_present(text)
+
+    assert {"Introduction", "Methods", "Conclusion", "Data availability statement"} <= found
+    assert "Funding statement" in found
+    assert "Conclusion" in sections_present("6. Conclusions and outlook\nText.")
+    assert "Data availability statement" in sections_present("Open Research\nText.")
+    assert "Conflict of interest statement" in sections_present(
+        "Competing financial interests\nNone."
+    )
+    assert "Conclusion" not in sections_present("4 Discussion\nWe conclude that it works.")
+
+
+def test_shipped_profiles_require_only_near_universal_sections() -> None:
+    shipped = Path(__file__).resolve().parents[1] / "assets" / "journal_profiles.json"
+
+    for profile in load_profiles(shipped).values():
+        assert set(profile.required_sections) <= {"Abstract", "Introduction", "References"}
+
+
+def test_slightly_over_a_word_limit_is_medium() -> None:
+    paper = "Abstract\n" + "word " * 252 + "\n\nIntroduction\nShort text.\n"
+    facts = manuscript_facts(paper, analyse_citations(paper))
+
+    _summary, slightly = journal_findings(JournalRequirements(abstract_words=250), facts)
+    _summary, clearly = journal_findings(JournalRequirements(abstract_words=200), facts)
+
+    assert facts.abstract_words == 252
+    assert slightly[0].severity == "medium" and "differ a little" in slightly[0].detail
+    assert clearly[0].severity == "high"
+
+
+def test_main_text_count_excludes_material_after_the_references() -> None:
+    paper = (
+        "Introduction\n" + "text " * 100 + "\n\nReferences\n[1] A. Author, One, 2020.\n"
+        "[2] B. Author, Two, 2021.\n\nAppendix A. Derivation\n" + "more " * 400 + "\n"
+    )
+
+    facts = manuscript_facts(paper, analyse_citations(paper))
+
+    assert 100 <= facts.main_text_words <= 105
+    assert facts.reference_count == 2
+
+
+def test_word_count_includes_numbers_like_a_word_processor() -> None:
+    paper = "Abstract\nThe mean is 3.2 m, from 1990 to 2020 – see Fig. 2.\n\nIntroduction\nText.\n"
+
+    facts = manuscript_facts(paper, analyse_citations(paper))
+
+    assert facts.abstract_words == 12

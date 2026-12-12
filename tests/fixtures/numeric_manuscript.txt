@@ -1,0 +1,40 @@
+Reduced Models of Estuarine Mixing
+
+A. Author, B. Author and C. Author
+
+Abstract
+We fit a reduced box model to synthetic salinity profiles. Every study and reference here is invented for testing.
+
+1. Introduction
+Box models have a long history [1]. They are cheap to run [2, 3] and easy to calibrate [4–6]. Later studies extended them to partially mixed systems [7-9], to fjords [10] and to lagoons [1, 11, 12]. A review is given in [13].
+
+2. Methods
+The scaled depth z lies in the interval [0, 1], and the forcing period T ∈ [1, 2] days. We sample with an adaptive scheme [14] and use the stopping rule of [15]. The parameter vector θ = [2, 3] is fixed in the first experiment. Values in the range [3, 5] were tried for the drag coefficient.
+
+3. Results
+The fit agrees with independent estimates [16] and with the tracer budget in [17], but not with the older value in [21].
+
+References
+[1] A. Author, Box models of estuaries, J. Synth. Res. 1 (1990) 1–10.
+[2] B. Author, Cheap models, J. Synth. Res. 2 (1991) 11–20.
+[3] C. Author, Calibration, J. Synth. Res. 3 (1992) 21–30.
+[4] D. Author, Calibrating box models, J. Synth. Res. 4 (1993) 31–40.
+[5] E. Author, Calibrating box models II, J. Synth. Res. 5 (1994) 41–50.
+[6] F. Author, Calibrating box models III, J. Synth. Res. 6 (1995) 51–60.
+[7] G. Author, Partially mixed systems, J. Synth. Res. 7 (1996) 61–70.
+[8] H. Author, Partially mixed systems II, J. Synth. Res. 8 (1997) 71–80.
+[9] I. Author, Partially mixed systems III, J. Synth. Res. 9 (1998) 81–90.
+[10] J. Author, Fjords, J. Synth. Res. 10 (1999) 91–100.
+[11] K. Author, Lagoons, J. Synth. Res. 11 (2000) 101–110.
+[12] L. Author, Lagoons II, J. Synth. Res. 12 (2001) 111–120.
+[13] M. Author, A review, Annu. Synth. Rev. 13 (2002) 121–130.
+[14] N. Author, Adaptive sampling, Synth. Comput. 14 (2003) 131–140.
+[15] O. Author, Stopping rules, Synth. Comput. 15 (2004) 141–150.
+[16] P. Author, Independent estimates, J. Synth. Res. 16 (2005) 151–160.
+[17] Q. Author, Tracer budgets, J. Synth. Res. 17 (2006) 161–170.
+[19] R. Author, Uncited work, J. Synth. Res. 19 (2008) 171–180.
+
+Appendix A. Derivation of the model
+1. Write the salt balance for each layer.
+2. Average over a tidal cycle.
+3. Close the system with a mixing term.

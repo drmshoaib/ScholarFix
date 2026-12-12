@@ -7,6 +7,13 @@ whether its title, year and authors agree with what the manuscript gives.
 Crossref does not index every book, thesis, report or preprint, so "not
 found" means "could not be confirmed", never "does not exist". Only reference
 details are sent; the manuscript text is not.
+
+Retractions come from the same Crossref records. A work's ``updated-by``
+list carries retractions, withdrawals and expressions of concern, both those
+the publisher deposited (``"source": "publisher"``) and those from the
+Retraction Watch database (``"source": "retraction-watch"``). A retraction
+notice is itself a record whose ``update-to`` list names the retracted DOI.
+Some publishers also prefix the title with "RETRACTED:". All three are used.
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ from bibtex.bib_matcher import (
     parse_bibtex,
     strip_latex_comments,
 )
-from feedback.citation_checker import split_reference_list
+from feedback.citation_checker import reference_entries, split_reference_list
 from feedback.findings import Finding, Quote
 
 CROSSREF_WORKS_URL = "https://api.crossref.org/works"
@@ -48,14 +55,27 @@ ERROR = "error"
 
 Fetch = Callable[[str], tuple[int, dict | None]]
 
+# Crossref update types that change whether a work can be relied on.
+RETRACTED = ("retraction", "withdrawal", "removal")
+CONCERN = ("partial_retraction", "expression_of_concern")
+_UPDATE_WORDS = {
+    "retraction": "retracted",
+    "withdrawal": "withdrawn",
+    "removal": "removed",
+    "partial_retraction": "partly retracted",
+    "expression_of_concern": "the subject of an expression of concern",
+}
+_RETRACTED_TITLE_RE = re.compile(r"^(?:RETRACTED|WITHDRAWN)(?: ARTICLE)?\s*[:.\u2014\-]\s*")
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+)  # fmt: skip
+_SEARCH_FIELDS = "DOI,title,author,issued,published,container-title,updated-by,update-to"
+
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\"<>{}]+")
 _YEAR_RE = re.compile(r"\b(?:1[6-9]|20)\d{2}\b")
 _TAG_RE = re.compile(r"<[^>]+>")
 _BIBITEM_SPLIT_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
-_NUMBERED_ENTRY_RE = re.compile(r"^[ \t]*(?:\[(\d{1,3})\]|(\d{1,3})[.)])[ \t]+", flags=re.MULTILINE)
-_ENTRY_START_RE = re.compile(
-    r"^[A-Z\u00C0-\u00DE][\w'\u2019\-]+,?\s+(?:[A-Z]\.|[A-Z][a-z]+\b|and\b|&)"
-)
 _NOT_INDEXED_RE = re.compile(
     r"arxiv|thesis|dissertation|technical report|tech\. rep|preprint|personal communication|"
     r"in preparation|submitted|unpublished|https?://(?!(?:dx\.)?doi\.org)",
@@ -85,12 +105,19 @@ class Reference:
 
 @dataclass(frozen=True)
 class ReferenceResult:
-    """Outcome of looking one reference up."""
+    """Outcome of looking one reference up.
+
+    ``retraction`` is a Crossref update type from ``RETRACTED`` or ``CONCERN``
+    when the matched record has one, and ``retraction_detail`` says what was
+    recorded, when and by whom.
+    """
 
     reference: Reference
     status: str
     detail: str = ""
     matched_doi: str = ""
+    retraction: str = ""
+    retraction_detail: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -153,31 +180,8 @@ def references_from_text(reference_list: str) -> list[Reference]:
     Numbered lists are split at their numbers. Unnumbered lists are split at
     blank lines, or failing that at lines that look like the start of an entry.
     """
-    markers = list(_NUMBERED_ENTRY_RE.finditer(reference_list))
-    entries: list[tuple[str, str]] = []
-    starts_numbered = bool(markers) and not reference_list[: markers[0].start()].strip()
-    if len(markers) >= 2 or starts_numbered:
-        for index, marker in enumerate(markers):
-            end = markers[index + 1].start() if index + 1 < len(markers) else len(reference_list)
-            number = marker.group(1) or marker.group(2)
-            entries.append((f"[{number}]", reference_list[marker.end() : end]))
-    else:
-        blocks = [block for block in re.split(r"\n[ \t]*\n", reference_list) if block.strip()]
-        if len(blocks) < 2:
-            blocks, current = [], ""
-            for line in reference_list.splitlines():
-                line = line.strip()
-                if current and _ENTRY_START_RE.match(line) and _YEAR_RE.search(current):
-                    blocks.append(current)
-                    current = line
-                else:
-                    current = f"{current} {line}".strip()
-            if current:
-                blocks.append(current)
-        entries = [(f"Reference {number}", block) for number, block in enumerate(blocks, start=1)]
-
     references = []
-    for label, body in entries:
+    for label, body in reference_entries(reference_list):
         text = " ".join(body.split())
         if len(text.split()) >= 4:
             references.append(Reference(label=label, text=text, doi=_clean_doi(text)))
@@ -246,8 +250,90 @@ def _title_score(candidate_title: str, reference: Reference) -> float:
 
 
 def _item_title(item: dict) -> str:
+    """The record's title, without a "RETRACTED:" prefix (which is reported separately)."""
     titles = item.get("title") or []
-    return " ".join(_TAG_RE.sub("", titles[0]).split()) if titles else ""
+    title = " ".join(_TAG_RE.sub("", titles[0]).split()) if titles else ""
+    return _RETRACTED_TITLE_RE.sub("", title)
+
+
+def _format_date(update: dict) -> str:
+    parts = ((update.get("updated") or {}).get("date-parts") or [[]])[0]
+    if len(parts) >= 3 and all(isinstance(part, int) for part in parts[:3]):
+        return f"{parts[2]} {_MONTHS[parts[1] - 1]} {parts[0]}"
+    if parts and isinstance(parts[0], int):
+        return str(parts[0])
+    return ""
+
+
+def _describe_update(update: dict) -> str:
+    kind = update.get("type", "")
+    date = _format_date(update)
+    source = "Retraction Watch" if update.get("source") == "retraction-watch" else "the publisher"
+    notice = update.get("DOI", "")
+    text = f"Crossref records that this work was {_UPDATE_WORDS[kind]}"
+    text += f" on {date}" if date else ""
+    text += f" (notice {notice}" if notice else " ("
+    text += f"{'; ' if notice else ''}source: {source})."
+    return text
+
+
+def retraction_status(item: dict, notices: dict[str, dict] | None = None) -> tuple[str, str]:
+    """The most serious retraction-type update for a Crossref record, as (type, description).
+
+    ``notices`` maps lower-case DOIs to the ``update-to`` entry of a notice
+    found alongside the record in a search. Corrections and errata are not
+    reported.
+    """
+    updates = [
+        update for update in item.get("updated-by") or [] if update.get("type") in _UPDATE_WORDS
+    ]
+    doi = (item.get("DOI") or "").lower()
+    if not updates and notices and doi in notices:
+        updates = [notices[doi]]
+    if updates:
+        order = list(RETRACTED + CONCERN)
+        update = min(updates, key=lambda entry: order.index(entry["type"]))
+        return update["type"], _describe_update(update)
+    titles = item.get("title") or []
+    prefix = _RETRACTED_TITLE_RE.match(titles[0]) if titles else None
+    if prefix:
+        kind = "withdrawal" if prefix.group().startswith("WITHDRAWN") else "retraction"
+        return kind, f"The published title begins \u201c{prefix.group().strip(' :.')}\u201d."
+    return "", ""
+
+
+def _is_notice(item: dict) -> bool:
+    """Whether a record is a retraction notice or similar, rather than the work itself."""
+    titles = item.get("title") or []
+    if titles and _RETRACTED_TITLE_RE.match(titles[0]):
+        return False  # the retracted work, titled "RETRACTED: ..."
+    return any(update.get("type") in _UPDATE_WORDS for update in item.get("update-to") or [])
+
+
+def _with_retraction(
+    result: ReferenceResult, item: dict, notices=None, *, found_by_search: bool = False
+) -> ReferenceResult:
+    """Attach retraction information when the record is the cited work.
+
+    A record reached through the reference's own DOI is the cited work unless
+    its title differs. A record found by searching must agree on title, year
+    and first author, since a same-titled record may be another version.
+    """
+    if result.status == MISMATCH and "different work" in result.detail:
+        return result
+    if found_by_search and result.status != CONFIRMED:
+        return result
+    kind, detail = retraction_status(item, notices)
+    if not kind:
+        return result
+    return ReferenceResult(
+        result.reference,
+        result.status,
+        result.detail,
+        result.matched_doi,
+        retraction=kind,
+        retraction_detail=detail,
+    )
 
 
 def _item_years(item: dict) -> set[int]:
@@ -302,7 +388,8 @@ def verify_reference(reference: Reference, fetch: Fetch = http_fetch) -> Referen
         quoted = urllib.parse.quote(reference.doi, safe="/")
         status, data = fetch(f"{CROSSREF_WORKS_URL}/{quoted}")
         if status == 200 and data:
-            return _compare(reference, data.get("message", {}), threshold=0.6)
+            item = data.get("message", {})
+            return _with_retraction(_compare(reference, item, threshold=0.6), item)
         if status == 404:
             handle_status, handle = fetch(f"{DOI_HANDLE_URL}{quoted}")
             if handle_status == 200 and (handle or {}).get("responseCode") == 1:
@@ -319,7 +406,7 @@ def verify_reference(reference: Reference, fetch: Fetch = http_fetch) -> Referen
         {
             "query.bibliographic": reference.text[:400],
             "rows": 5,
-            "select": "DOI,title,author,issued,published,container-title",
+            "select": _SEARCH_FIELDS,
         }
     )
     status, data = fetch(f"{CROSSREF_WORKS_URL}?{query}")
@@ -328,11 +415,27 @@ def verify_reference(reference: Reference, fetch: Fetch = http_fetch) -> Referen
 
     threshold = 0.85 if reference.title else 0.9
     items = data.get("message", {}).get("items") or []
+    # A retraction notice shares the work's title; it is evidence, not a match.
+    notices = {
+        (update.get("DOI") or "").lower(): update
+        for item in items
+        if _is_notice(item)
+        for update in item.get("update-to") or []
+        if update.get("type") in _UPDATE_WORDS
+    }
     scored = sorted(
-        ((_title_score(_item_title(item), reference), item) for item in items),
+        (
+            (_title_score(_item_title(item), reference), item)
+            for item in items
+            if not _is_notice(item)
+        ),
         key=lambda pair: -pair[0],
     )
-    matches = [_compare(reference, item, threshold) for score, item in scored if score >= threshold]
+    matches = [
+        _with_retraction(_compare(reference, item, threshold), item, notices, found_by_search=True)
+        for score, item in scored
+        if score >= threshold
+    ]
     if not matches:
         return ReferenceResult(reference, NOT_FOUND, "No matching record was found in Crossref.")
     # Several records can share a title (reprints, editions); prefer one that agrees.
@@ -377,6 +480,16 @@ def _quotes(results: list[ReferenceResult], limit: int = 8) -> tuple[Quote, ...]
     )
 
 
+def _retraction_quotes(results: list[ReferenceResult], limit: int = 8) -> tuple[Quote, ...]:
+    return tuple(
+        Quote(
+            text=result.reference.text[:300],
+            location=f"{result.reference.label}: {result.retraction_detail}",
+        )
+        for result in results[:limit]
+    )
+
+
 def _count(results: list[ReferenceResult], noun: str = "reference") -> str:
     return f"{len(results)} {noun if len(results) == 1 else noun + 's'}"
 
@@ -401,6 +514,42 @@ def reference_findings(results: list[ReferenceResult]) -> tuple[list[str], list[
         summary.append(f"{_count(by_status[ERROR])} could not be looked up; try again later.")
 
     findings = []
+    retracted = [result for result in results if result.retraction in RETRACTED]
+    concerned = [result for result in results if result.retraction in CONCERN]
+    if by_status.get(CONFIRMED) or by_status.get(MISMATCH):
+        summary.append(
+            "Retractions were checked for the references found in Crossref, whose records "
+            "include data from Retraction Watch."
+        )
+    if retracted:
+        findings.append(
+            Finding(
+                severity="high",
+                category="References",
+                title=f"{_count(retracted, 'cited work')} "
+                f"{'has' if len(retracted) == 1 else 'have'} been retracted or withdrawn",
+                detail="Crossref records a retraction or withdrawal for "
+                + ("this work." if len(retracted) == 1 else "these works."),
+                quotes=_retraction_quotes(retracted),
+                suggestion="Replace each one with sound work. If you cite it on purpose, say "
+                "in the text that it was retracted and cite the retraction notice too.",
+            )
+        )
+    if concerned:
+        findings.append(
+            Finding(
+                severity="medium",
+                category="References",
+                title=f"{_count(concerned, 'cited work')} "
+                f"{'has' if len(concerned) == 1 else 'have'} an expression of concern or a "
+                "partial retraction",
+                detail="The publisher has warned readers about "
+                + ("this work." if len(concerned) == 1 else "these works."),
+                quotes=_retraction_quotes(concerned),
+                suggestion="Read the notice and decide whether the work still supports your "
+                "argument.",
+            )
+        )
     if by_status.get(DOI_MISSING):
         group = by_status[DOI_MISSING]
         findings.append(
