@@ -18,7 +18,19 @@ EXPIRED = "expired"
 # Completed on Stripe's page, but the payment has not cleared yet (for example a bank debit).
 PROCESSING = "processing"
 
-_ZERO_DECIMAL_CURRENCIES = {"jpy", "krw", "vnd", "clp", "isk", "ugx", "xaf", "xof"}
+# Currencies whose Stripe amounts are in whole units rather than hundredths.
+_ZERO_DECIMAL_CURRENCIES = {
+    "bif", "clp", "djf", "gnf", "isk", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd",
+    "vuv", "xaf", "xof", "xpf",
+}
+
+
+def format_amount(amount: int, currency: str) -> str:
+    """A Stripe amount in the currency's smallest unit, as ``"9.00 GBP"`` or ``"1,200 JPY"``."""
+    currency = str(currency or "").lower()
+    if currency in _ZERO_DECIMAL_CURRENCIES:
+        return f"{amount:,} {currency.upper()}"
+    return f"{amount / 100:,.2f} {currency.upper()}"
 
 
 class BillingError(RuntimeError):
@@ -220,8 +232,4 @@ class StripeGateway:
             price = self._stripe.Price.retrieve(price_id, api_key=self._key)
         except Exception as exc:
             raise BillingError(str(exc)) from exc
-        currency = str(_get(price, "currency", "")).lower()
-        amount = int(_get(price, "unit_amount", 0))
-        if currency in _ZERO_DECIMAL_CURRENCIES:
-            return f"{amount:,} {currency.upper()}"
-        return f"{amount / 100:,.2f} {currency.upper()}"
+        return format_amount(int(_get(price, "unit_amount", 0)), _get(price, "currency", ""))

@@ -183,6 +183,41 @@ def test_admin_metrics_answer_the_demand_questions(store) -> None:
     assert collect_metrics(store, ALL_TIME).count("upload") == 5
 
 
+def test_admin_revenue_nets_refunds_by_currency(store) -> None:
+    """ACC-15: refunds are their own figure and come off the revenue, per currency."""
+    store.credit_purchase("cs_g1", "ada@example.com", "pack_small", 10_000, "Purchase", 900,
+                          "gbp", payment_intent="pi_g1")
+    store.credit_purchase("cs_g2", "bob@example.com", "pack_small", 10_000, "Purchase", 900,
+                          "gbp", payment_intent="pi_g2")
+    store.credit_purchase("cs_j1", "kei@example.com", "pack_small", 10_000, "Purchase", 1_200,
+                          "jpy", payment_intent="pi_j1")
+    store.record_refund("pi_g1", "ch_g1", 900, 300, False)
+    store.record_refund("pi_j1", "ch_j1", 1_200, 1_200, True)
+
+    metrics = collect_metrics(store, since_days(30))
+
+    assert metrics.revenue == {"GBP": (1_800, 2), "JPY": (1_200, 1)}
+    assert metrics.refunds == {"GBP": (300, 1), "JPY": (1_200, 1)}
+    assert (metrics.net_revenue("GBP"), metrics.net_revenue("JPY")) == (1_500, 0)
+
+
+def test_admin_amounts_are_formatted_by_currency() -> None:
+    from admin.metrics import Metrics
+    from admin.page import revenue_rows
+
+    metrics = Metrics(since=ALL_TIME, revenue={"GBP": (1_800, 2), "JPY": (1_200, 1)},
+                      refunds={"GBP": (300, 1), "USD": (500, 1)})
+
+    assert revenue_rows(metrics) == [
+        {"Currency": "GBP", "Revenue": "18.00 GBP", "Refunded": "3.00 GBP",
+         "Net": "15.00 GBP", "Purchases": 2, "Refunds": 1},
+        {"Currency": "JPY", "Revenue": "1,200 JPY", "Refunded": "0 JPY",
+         "Net": "1,200 JPY", "Purchases": 1, "Refunds": 0},
+        {"Currency": "USD", "Revenue": "0.00 USD", "Refunded": "5.00 USD",
+         "Net": "-5.00 USD", "Purchases": 0, "Refunds": 1},
+    ]
+
+
 def test_admin_metrics_on_an_empty_database(store) -> None:
     metrics = collect_metrics(store)
 

@@ -67,7 +67,10 @@ class Metrics:
     events: dict[str, int] = field(default_factory=dict)
     users_by_event: dict[str, int] = field(default_factory=dict)
     purchases_by_status: dict[str, int] = field(default_factory=dict)
-    revenue: dict[str, tuple[int, int]] = field(default_factory=dict)  # currency: (minor, n)
+    # currency: (amount in the smallest unit, number of purchases). Revenue is what was paid
+    # for purchases credited in the period; refunds are those made in the period.
+    revenue: dict[str, tuple[int, int]] = field(default_factory=dict)
+    refunds: dict[str, tuple[int, int]] = field(default_factory=dict)
     rewrite_requests: int = 0
     rewrite_words: int = 0
     input_tokens: int = 0
@@ -78,6 +81,10 @@ class Metrics:
 
     def count(self, event: str) -> int:
         return self.events.get(event, 0)
+
+    def net_revenue(self, currency: str) -> int:
+        """Revenue less refunds in one currency, in its smallest unit (before Stripe fees)."""
+        return self.revenue.get(currency, (0, 0))[0] - self.refunds.get(currency, (0, 0))[0]
 
     @property
     def successful_checks(self) -> int:
@@ -147,6 +154,12 @@ def collect_metrics(store: AccountStore, since: str = ALL_TIME) -> Metrics:
         (since,),
     ):
         metrics.revenue[str(currency or "unknown").upper()] = (int(total), int(count))
+    for currency, total, count in store.query(
+        "SELECT currency, COALESCE(SUM(refunded_amount), 0), COUNT(*) FROM purchases "
+        "WHERE refunded_amount > 0 AND refunded_at >= ? GROUP BY currency",
+        (since,),
+    ):
+        metrics.refunds[str(currency or "unknown").upper()] = (int(total), int(count))
 
     usage = store.query(
         "SELECT COUNT(*), COALESCE(SUM(words_charged), 0), COALESCE(SUM(input_tokens), 0), "

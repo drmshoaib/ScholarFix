@@ -6,6 +6,7 @@ import streamlit as st
 
 from accounts.store import AccountStore, DatabaseUnavailable
 from admin.metrics import Metrics, collect_metrics, since_days
+from billing.stripe_gateway import format_amount
 
 PERIODS = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90, "All time": None}
 NOT_FOUND = "This page does not exist. Go back to the [home page](./)."
@@ -15,8 +16,21 @@ def _percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.0%}"
 
 
-def _money(minor: int, currency: str) -> str:
-    return f"{minor / 100:,.2f} {currency}"
+def revenue_rows(metrics: Metrics) -> list[dict]:
+    """One row per currency: revenue, refunds and the net, each in that currency's units."""
+    rows = []
+    for currency in sorted(set(metrics.revenue) | set(metrics.refunds)):
+        paid, purchases = metrics.revenue.get(currency, (0, 0))
+        refunded, refunds = metrics.refunds.get(currency, (0, 0))
+        rows.append({
+            "Currency": currency,
+            "Revenue": format_amount(paid, currency),
+            "Refunded": format_amount(refunded, currency),
+            "Net": format_amount(metrics.net_revenue(currency), currency),
+            "Purchases": purchases,
+            "Refunds": refunds,
+        })
+    return rows
 
 
 def render_metrics(metrics: Metrics) -> None:
@@ -45,16 +59,15 @@ def render_metrics(metrics: Metrics) -> None:
     columns[1].metric("Checkouts started", f"{metrics.count('checkout_started'):,}")
     lapsed = statuses.get("expired", 0) + statuses.get("failed", 0)
     columns[2].metric("Expired or failed", f"{lapsed:,}")
-    if metrics.revenue:
-        st.dataframe(
-            [
-                {"Currency": currency, "Revenue": _money(total, currency), "Purchases": count}
-                for currency, (total, count) in sorted(metrics.revenue.items())
-            ],
-            hide_index=True,
+    if metrics.revenue or metrics.refunds:
+        st.dataframe(revenue_rows(metrics), hide_index=True)
+        st.caption(
+            "Revenue is what customers paid for purchases credited in the period. Refunded is "
+            "what was refunded in the period, whenever the purchase was made. Net is the "
+            "difference, before Stripe's fees."
         )
     else:
-        st.caption("No credited purchases in this period.")
+        st.caption("No credited purchases or refunds in this period.")
 
     st.subheader("Rewrites and AI cost")
     columns = st.columns(4)
