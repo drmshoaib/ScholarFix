@@ -2104,7 +2104,11 @@ def _rewrite_with_reservation(
 
     usage = rewrite_usage(items, OPENAI_MODEL)
     failures = [item.failure for item in items if item.failure]
-    if not usage.passages_rewritten and set(failures) <= REWRITE_SERVICE_FAILURES:
+    if (
+        not usage.passages_rewritten
+        and not usage.passages_unchanged
+        and set(failures) <= REWRITE_SERVICE_FAILURES
+    ):
         settle(0)
         LOGGER.warning("Rewrite failed: %s", ", ".join(sorted(set(failures))))
         # Requests that failed or were rejected still cost tokens, so the cost is recorded.
@@ -2125,8 +2129,8 @@ def _rewrite_with_reservation(
             st.caption(f"Developer detail: {md_text(detail)}")
         return
 
-    # Only rewrites that passed the checks are charged; the words reserved for failed and
-    # rejected passages go back now.
+    # Only rewrites that passed the checks and changed their paragraph are charged; the words
+    # reserved for failed, rejected and unchanged passages go back now.
     charged = min(usage.words_charged, needed)
     remaining = settle(charged)
     analytics.record_usage(
@@ -2151,6 +2155,11 @@ def _rewrite_with_reservation(
             f"{count} {'paragraph was' if count == 1 else 'paragraphs were'} kept as written "
             "and not charged."
         )
+    if usage.passages_unchanged:
+        count = usage.passages_unchanged
+        subject = "paragraph needed" if count == 1 else "paragraphs needed"
+        verb = "was" if count == 1 else "were"
+        notes.append(f"{count} {subject} no changes and {verb} not charged.")
     if "unavailable" in failures:
         notes.append("Rewriting became temporarily unavailable part of the way through.")
     elif "stopped" in failures:

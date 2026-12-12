@@ -276,12 +276,15 @@ def test_validated_rewrites_are_charged_by_length_when_words_are_few() -> None:
     passage = ",".join(["word"] * 290) + "."
 
     class EchoClient:
+        """Returns the passage with one word changed (an unchanged one is not charged)."""
+
         def __init__(self) -> None:
             self.chat = self
             self.completions = self
 
         def create(self, **kwargs):
             text = kwargs["messages"][-1]["content"].split("\n")[1]  # between the markers
+            text = text.replace("word", "term", 1)
             message = type("M", (), {"content": text})
             return type("R", (), {"choices": [type("C", (), {"message": message})]})
 

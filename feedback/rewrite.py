@@ -131,7 +131,8 @@ class RewriteItem:
     not prose) or when no usable rewrite came back. In the second case
     ``failure`` names the cause, ``reason`` explains it to the author, and
     ``error`` holds detail for developers; none of them contains manuscript text.
-    ``words_charged`` is set only for a rewrite that passed validation.
+    ``words_charged`` is set only for a rewrite that passed validation and changed the
+    passage; one that came back unchanged is not charged.
     """
 
     original: str
@@ -168,6 +169,7 @@ class RewriteUsage:
     requests: int
     passages_rewritten: int
     passages_failed: int
+    passages_unchanged: int = 0  # sent, passed the checks, came back unchanged; not charged
 
 
 # ---------------------------------------------------------------------------
@@ -674,7 +676,8 @@ def _rewrite_one(
             problem = check_rewrite(text, candidate, latex=latex)
         if not problem:
             item.rewrite = candidate
-            item.words_charged = words_to_charge(text)
+            # A passage that comes back unchanged is not charged (ACC-13).
+            item.words_charged = words_to_charge(text) if item.changed else 0
             return item
 
     item.failure, item.error = problem, f"rewrite rejected: {problem}"
@@ -765,7 +768,7 @@ def rewrite_usage(items: list[RewriteItem], model: str | None = None) -> Rewrite
     """Total words charged, tokens and estimated cost of a rewrite.
 
     Tokens of rejected and failed attempts count towards the cost; only validated
-    rewrites count towards the words charged.
+    rewrites that changed their passage count towards the words charged.
     """
     model = model or OPENAI_MODEL
     input_tokens = sum(item.input_tokens for item in items)
@@ -779,6 +782,9 @@ def rewrite_usage(items: list[RewriteItem], model: str | None = None) -> Rewrite
         requests=sum(item.requests for item in items),
         passages_rewritten=sum(item.words_charged > 0 for item in items),
         passages_failed=sum(bool(item.failure) for item in items),
+        passages_unchanged=sum(
+            item.requests > 0 and not item.failure and not item.changed for item in items
+        ),
     )
 
 

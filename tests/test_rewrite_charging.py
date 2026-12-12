@@ -131,6 +131,36 @@ def test_only_checked_rewrites_are_charged(harness) -> None:
     assert f"{WORDS[0] + WORDS[2]:,} words used" in note
 
 
+def test_paragraphs_returned_unchanged_are_not_charged(harness) -> None:
+    """ACC-13: the words reserved for a paragraph that comes back unchanged go back."""
+
+    def respond(passage, _number):
+        return passage if passage.startswith("The second") else tidy(passage)
+
+    harness.run(respond)
+
+    assert harness.store.balance(EMAIL) == 1000 - WORDS[0] - WORDS[2]
+    items = harness.st.session_state.rewrite_items
+    assert [item.failure for item in items] == ["", "", ""]
+    assert [item.words_charged for item in items] == [WORDS[0], 0, WORDS[2]]
+    released = harness.store.history(EMAIL, 1)[0]
+    assert released.delta == WORDS[1]
+    note = harness.st.session_state.rewrite_note
+    assert "1 paragraph needed no changes and was not charged." in note
+    assert f"{WORDS[0] + WORDS[2]:,} words used" in note
+
+
+def test_a_rewrite_that_changes_nothing_uses_no_words(harness) -> None:
+    harness.run(lambda passage, _number: passage)
+
+    assert harness.store.balance(EMAIL) == 1000
+    assert not [shown for shown in harness.st.shown if shown[0] == "error"]
+    note = harness.st.session_state.rewrite_note
+    assert "3 paragraphs needed no changes and were not charged." in note
+    assert "0 words used; 1,000 left." in note
+    assert harness.st.session_state.rewrite_accepted == [False, False, False]
+
+
 def test_insufficient_credit_sends_nothing(harness) -> None:
     client = harness.run(lambda passage, _number: tidy(passage), balance=10)
 

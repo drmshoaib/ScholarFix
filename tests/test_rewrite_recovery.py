@@ -362,6 +362,25 @@ def test_usage_totals_and_cost() -> None:
     assert (usage.passages_rewritten, usage.passages_failed) == (4, 0)
 
 
+def test_a_passage_returned_unchanged_is_not_charged() -> None:
+    """ACC-13: only a rewrite that changes the passage uses words."""
+    client = ScriptedClient(
+        lambda passage, *_: completion(passage if "second" in passage else tidy(passage))
+    )
+
+    items = rewrite_passages(PASSAGES, client=client)
+    usage = rewrite_usage(items)
+
+    assert [item.failure for item in items] == [""] * 5
+    assert [item.changed for item in items] == [True, False, False, True, True]
+    assert [item.words_charged for item in items] == [
+        len(PASSAGES[0][0].split()), 0, 0, len(PASSAGES[3][0].split()),
+        len(PASSAGES[4][0].split()),
+    ]
+    assert (usage.passages_rewritten, usage.passages_unchanged, usage.passages_failed) == (3, 1, 0)
+    assert usage.requests == 4 and usage.cost_micro_usd > 0
+
+
 def test_cost_estimate_uses_published_prices() -> None:
     assert config.OPENAI_PUBLISHED_PRICES_USD_PER_MTOK["gpt-4o"] == (2.50, 10.00)
     assert estimate_cost_micro_usd(1_000_000, 0, "gpt-4.1-mini") == 400_000
