@@ -258,3 +258,101 @@ def test_check_rewrite_sees_decimals_without_a_leading_zero() -> None:
 
     assert check_rewrite(original, changed) == "number"
     assert check_rewrite(original, original.replace("every season", "all seasons")) == ""
+
+
+# ---------------------------------------------------------------------------
+# Numbers: sign, order, repeats and comparisons (ACC-1)
+# ---------------------------------------------------------------------------
+
+SIGNED = "Over the decade the mean salinity anomaly at the mouth changed by -0.6 points."
+SEASONS = (
+    "The discharge rose from 12 m3/s in winter to 31 m3/s in summer, "
+    "according to the gauge records."
+)
+P_VALUES = (
+    "Salinity affected mixing at the mouth (p < 0.05) but not further upstream (p > 0.2), "
+    "in every season."
+)
+REPEATED = "Each of the 5 stations was sampled at 5 depths during the spring tide survey."
+
+
+@pytest.mark.parametrize(
+    ("original", "rewrite", "latex"),
+    [
+        # The cases the acceptance review found accepted.
+        (SIGNED, SIGNED.replace("-0.6", "0.6"), False),
+        ("The fitted slope was -0.42 in the lower estuary over the whole record.",
+         "The fitted slope in the lower estuary was 0.42 over the whole record.", False),
+        (SEASONS, SEASONS.replace("12 m3/s in winter to 31 m3/s in summer",
+                                  "31 m3/s in winter to 12 m3/s in summer"), False),
+        (P_VALUES, P_VALUES.replace("p < 0.05", "p > 0.05").replace("p > 0.2", "p < 0.2"),
+         False),
+        (REPEATED, REPEATED.replace("at 5 depths", "at several depths"), False),
+        # The other ways of writing a minus sign.
+        (SIGNED.replace("-0.6", "−0.6"), SIGNED.replace("-0.6", "0.6"), False),
+        (SIGNED.replace("by -0.6", "by –0.6"), SIGNED.replace("-0.6", "0.6"), False),
+        ("The anomaly (−0.6 points) was the largest change in the record at the mouth.",
+         "The anomaly (0.6 points) was the largest change in the record at the mouth.", False),
+        ("The anomaly was \\SI{-0.6}{\\kelvin} at the mouth over the whole of the record.",
+         "The anomaly at the mouth was \\SI{0.6}{\\kelvin} over the whole of the record.", True),
+        ("The anomaly was $-0.6$ at the mouth over the whole of the record shown here.",
+         "The anomaly at the mouth was $0.6$ over the whole of the record shown here.", True),
+        # A sign added, a decimal or a percentage changed, a comparison turned round.
+        (SIGNED.replace("-0.6", "0.6"), SIGNED, False),
+        ("Mixing was weaker by 0.50 on average across the twelve surveys of the estuary.",
+         "Mixing was weaker by 0.5 on average across the twelve surveys of the estuary.", False),
+        ("The share of saline water rose by 12% in the lower reach during the drought.",
+         "The share of saline water rose by 21% in the lower reach during the drought.", False),
+        ("The effect was significant (p < 0.05) in the lower reach during every survey.",
+         "The effect was significant (p > 0.05) in the lower reach during every survey.", False),
+        ("The effect was significant (p ≤ 0.01) in the lower reach during every survey.",
+         "The effect was significant (p ≥ 0.01) in the lower reach during every survey.", False),
+        # Sentences reordered so that the numbers come in a different order.
+        ("Winter discharge was 12 m3/s at the gauge. Summer discharge was 31 m3/s there.",
+         "Summer discharge was 31 m3/s at the gauge. Winter discharge was 12 m3/s there.", False),
+    ],
+)
+def test_check_rewrite_rejects_changed_signs_orders_and_comparisons(
+    original: str, rewrite: str, latex: bool
+) -> None:
+    assert check_rewrite(original, rewrite, latex=latex) in {"number", "maths"}
+
+
+@pytest.mark.parametrize(
+    ("original", "rewrite"),
+    [
+        (SIGNED.replace("-0.6", "−0.6"), SIGNED),
+        (SIGNED, SIGNED.replace("-0.6", "−0.6")),
+        (SIGNED.replace("by -0.6", "by –0.6"), SIGNED),
+        ("The survey counted 1,000 drifters released at the mouth over the spring tide.",
+         "Over the spring tide, the survey counted 1000 drifters released at the mouth."),
+        ("The model ran for 12345 steps before the salinity field settled at the mouth.",
+         "The model ran for 12,345 steps before the salinity field at the mouth settled."),
+        ("The share of saline water rose by 12% in the lower reach during the drought.",
+         "During the drought, the share of saline water in the lower reach rose by 12 %."),
+        (P_VALUES, P_VALUES.replace("in every season", "in all seasons")),
+        (P_VALUES, P_VALUES.replace("p < 0.05", "p<0.05")),
+        # A number may move past one of another unit; values of one unit keep their order.
+        ("The flow was 5 m/s in 2020 across the whole of the estuary mouth at high water.",
+         "In 2020 the flow was 5 m/s across the whole of the estuary mouth at high water."),
+    ],
+)
+def test_check_rewrite_allows_formatting_only_changes_to_numbers(
+    original: str, rewrite: str
+) -> None:
+    assert check_rewrite(original, rewrite) == ""
+
+
+def test_check_rewrite_keeps_a_range_and_a_minus_apart() -> None:
+    original = "Pages 10-20 of the report give the discharge at the mouth for each season."
+    rewrite = "For each season, the discharge at the mouth is given on pages 10-20 of the report."
+
+    assert check_rewrite(original, rewrite) == ""
+    assert check_rewrite(original, rewrite.replace("10-20", "10-21")) == "number"
+
+
+def test_the_prompt_asks_for_signs_comparisons_and_order() -> None:
+    system = build_messages("Some text.")[0]["content"]
+
+    assert "every number, together with its unit" in system
+    assert "minus sign" in system and "order" in system

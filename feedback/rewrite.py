@@ -105,7 +105,8 @@ _PROBLEMS = {
     "artefact": "contained an introduction, a note or a marker that is not part of the passage",
     "citation": "changed, removed or added a citation",
     "reference": "changed, removed or added a label or cross-reference",
-    "number": "changed, removed or added a number or unit",
+    "number": "changed, removed or added a number or unit, or changed a minus sign, a "
+    "comparison such as < or >, or the order of the numbers",
     "maths": "changed, removed or added a mathematical expression or symbol",
     "link": "changed, removed or added a URL or DOI",
     "latex": "changed, removed or added a LaTeX command or comment",
@@ -363,11 +364,61 @@ _UNIT = (
     r"%|\u2030|\u00b0\s?[CFK]?|(?:[kMGTmµμnp]|\u00b5)?(?:m|g|s|Hz|W|J|N|Pa|V|A|L|l|mol|M|eV|Wh|Gy"
     r"|Sv|Bq|K|B|bit)(?:\^?-?[0-9])?|min|h|hr|yr|d|cm|mm|km|kg|mg|ml|mL|dB|ppm|ppb|rpm|bp|kb|Mb"
 )
-# Numbers such as 5, 0.05, .05 (APA style), 1,284 and 2.1, each with any unit that follows.
+# A comparison written before a number belongs to it, so "p < 0.05" cannot become "p > 0.05".
+_COMPARISON = "<=|>=|[<>=±≈≠≤≥≦≧≪≫⩽⩾]"
+# Numbers such as 5, -0.6, 0.05, .05 (APA style), 1,284 and 2.1, each with its sign, any
+# comparison before it and any unit after it. A minus sign is a hyphen-minus or U+2212 that
+# does not follow a letter, digit, bracket or another dash (so 10-20 and 10--20 are ranges),
+# or an en dash after a space or an opening bracket (some authors type it as a minus).
 _NUMBER_RE = re.compile(
-    r"(?<![\w.])(\.\d+|\d+(?:[.,]\d+)*)"
-    rf"(?:\s?((?:{_UNIT})(?:/[A-Za-zµμ]+)?)(?![A-Za-z]))?"
+    rf"(?:(?P<op>{_COMPARISON})[ \t   ]*)?"
+    r"(?P<sign>(?<![\w.)\]\-−–])[-−]|(?<=[\s(\[{])–)?"
+    r"(?<![\w.])(?P<value>\.\d+|\d+(?:[.,]\d+)*)"
+    rf"(?:\s?(?P<unit>(?:{_UNIT})(?:/[A-Za-zµμ]+)?)(?![A-Za-z]))?"
 )
+_THOUSANDS_RE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+_COMPARISON_FORMS = {"<=": "≤", ">=": "≥", "≦": "≤", "≧": "≥",
+                     "⩽": "≤", "⩾": "≥"}
+
+
+def _numbers_by_unit(text: str) -> dict[str, list[str]]:
+    """The numbers in ``text``, grouped by unit, each group in order of appearance.
+
+    Each number is kept with its comparison, sign and unit, in one written form: every minus
+    sign becomes a hyphen-minus, thousands separators go (1,000 and 1000), a bare decimal gains
+    its leading zero (.05 and 0.05), and so does the space before a unit. Trailing zeros are
+    kept, because 0.50 and 0.5 state different precision.
+
+    Two passages agree when every group is the same list. A dropped repeat, a changed sign or
+    comparison, and two values of one unit swapped (12 m3/s in winter and 31 m3/s in summer)
+    all change a group. A number may still move past one of another unit, as when "5 m/s in
+    2020" becomes "In 2020 ... 5 m/s".
+    """
+    grouped: dict[str, list[str]] = {}
+    for match in _NUMBER_RE.finditer(text):
+        comparison = match.group("op") or ""
+        value = match.group("value")
+        if _THOUSANDS_RE.fullmatch(value):
+            value = value.replace(",", "")
+        if value.startswith("."):
+            value = "0" + value
+        unit = (match.group("unit") or "").replace(" ", "").replace("µ", "μ")
+        sign = "-" if match.group("sign") else ""
+        comparison = _COMPARISON_FORMS.get(comparison, comparison)
+        grouped.setdefault(unit, []).append(f"{comparison}{sign}{value}{unit}")
+    return grouped
+
+
+def _without_number_signs(text: str) -> str:
+    """``text`` without the minus signs that belong to numbers, which are compared there."""
+
+    def drop_sign(match: re.Match) -> str:
+        if not match.group("sign"):
+            return match.group(0)
+        start, end = match.start("sign") - match.start(), match.end("sign") - match.start()
+        return match.group(0)[:start] + match.group(0)[end:]
+
+    return _NUMBER_RE.sub(drop_sign, text)
 
 _ARTEFACT_RES = [
     re.compile(r"^\W*here(?:'s|\u2019s| is| are)\b[^\n]{0,80}:", flags=re.IGNORECASE),
@@ -412,7 +463,7 @@ class _Protected:
     links: set
     maths: set
     symbols: set
-    numbers: set
+    numbers: dict  # unit -> numbers in order of appearance; see _numbers_by_unit
     commands: set
     comments: set
     words: int
@@ -481,10 +532,12 @@ def _protected(text: str, latex: bool) -> _Protected:
     citations.update(author_year)
 
     commands = set(_LATEX_COMMAND_RE.findall(rest))
-    symbols = set(_MATH_SYMBOL_RE.findall(rest))
     if latex:
         rest = rest.replace("\\%", "%").replace("~", " ").replace("\\,", " ")
-    numbers = {number + unit.replace(" ", "") for number, unit in _NUMBER_RE.findall(rest)}
+    # A minus sign is compared as part of its number, so writing U+2212 for a hyphen-minus is
+    # not a change of symbol; comparisons are compared both as symbols and with their number.
+    symbols = set(_MATH_SYMBOL_RE.findall(_without_number_signs(rest)))
+    numbers = _numbers_by_unit(rest)
     return _Protected(
         equations=equations,
         citations=citations,

@@ -176,7 +176,8 @@ def system_prompt(
         "or [2, 5], and author-year citations such as (Smith et al., 2020);",
         "- every label and cross-reference, such as \\label{...}, \\ref{...}, Figure 2 or "
         "Table 1;",
-        "- every number, together with its unit;",
+        "- every number, together with its unit, its minus sign and any comparison before it "
+        "(such as p < 0.05), with the numbers in the order in which they appear;",
         "- every equation and mathematical expression, inline or displayed, and every LaTeX "
         "command;",
         "- every URL and DOI.",
