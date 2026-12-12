@@ -16,14 +16,73 @@ EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 testing = pytest.importorskip("streamlit.testing.v1")
 
 
+PLACEHOLDER_RE = re.compile(r"\[OWNER: ([^\]]+)\]")
+COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
+# Only these details are left for the owner; everything else describes the app as built.
+ALLOWED_PLACEHOLDERS = {
+    "operator legal name",
+    "operator address",
+    "company number",
+    "effective date",
+    "supervisory authority",
+    "governing law and courts",
+    "liability cap",
+    "refund policy",
+}
+
+
+def page_body(name: str) -> str:
+    """The text a visitor sees: the file without its editor comments."""
+    return COMMENT_RE.sub("", (LEGAL_DIR / name).read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("name", ["privacy.md", "terms.md"])
 def test_legal_files_exist_without_email_addresses(name: str) -> None:
     text = (LEGAL_DIR / name).read_text(encoding="utf-8")
 
     assert text.strip()
     assert "{{CONTACT}}" in text
-    assert "[OPERATOR NAME]" in text
+    assert PLACEHOLDER_RE.search(text)
     assert not EMAIL_RE.search(text)
+
+
+@pytest.mark.parametrize("name", ["privacy.md", "terms.md"])
+def test_owner_placeholders_are_marked_and_limited(name: str) -> None:
+    body = page_body(name)
+
+    assert set(PLACEHOLDER_RE.findall(body)) <= ALLOWED_PLACEHOLDERS
+    assert "[OWNER: operator legal name]" in body
+    # Any other square-bracket text would be an unmarked placeholder.
+    assert re.findall(r"\[(?!OWNER: )[^\]]*\]", body) == []
+    assert "<" not in body and ">" not in body
+
+
+def test_terms_leave_refund_liability_and_law_to_the_owner() -> None:
+    body = page_body("terms.md")
+
+    for detail in ("refund policy", "liability cap", "governing law and courts"):
+        assert f"[OWNER: {detail}]" in body
+
+
+@pytest.mark.parametrize(
+    "disclosure",
+    [
+        "OpenAI",
+        "Crossref",
+        "Stripe",
+        "Google",
+        "We do not save uploaded files or their text",
+        "## Deleting your account",
+        "with your email address replaced",
+        "without cookies",
+        "We do not use advertising cookies",
+        "International transfers",
+        "Our legal bases",
+        "[OWNER: supervisory authority]",
+    ],
+)
+def test_privacy_notice_covers_what_the_app_does(disclosure: str) -> None:
+    assert disclosure in page_body("privacy.md")
 
 
 def test_contact_email_defaults_to_empty() -> None:
