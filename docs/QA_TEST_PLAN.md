@@ -22,6 +22,8 @@ Branch `worktree-agent-a0bf7b65b8ae042de`, Python 3.12, Streamlit 1.57.0, macOS.
 
 **237 passed, 13 skipped, 37 xfailed in 33 s.** The baseline before this work was 113 passed and 12 skipped; all 113 still pass.
 
+Fix pass, 12 December 2026: QA-1 and QA-2 are fixed and their xfail markers removed, as are those of the security findings fixed since. Current results and statuses are in docs/SECURITY_REVIEW.md under "Fix pass".
+
 | File | Passed | Skipped | xfailed |
 | --- | --- | --- | --- |
 | Existing tests (11 files, legal pages counted below) | 105 | 12 | 0 |

@@ -14,33 +14,55 @@ Result on this branch: 237 passed, 13 skipped, 37 xfailed in 33 s (baseline 113 
 
 ## Summary of findings
 
-| ID | Severity | Area | Status | Change needed in |
+| ID | Severity | Area | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| SEC-1 | High | Slow regular expressions stall every session | xfail test | manuscripts, rewriting |
-| SEC-2 | High | No size, page or text limits on uploads | xfail test | manuscripts |
-| SEC-3 | High | Overlapping rewrites overspend the balance | xfail test | rewriting, platform |
-| SEC-4 | High | `.env.example` turns on development sign-in | xfail test | platform |
-| SEC-5 | Medium | Crossref calls exceed the public pool limit | xfail test | manuscripts |
-| SEC-6 | Medium | Rewrite charge does not follow OpenAI cost | xfail test | rewriting |
-| SEC-7 | Medium | Streamlit usage statistics and cookie | xfail test | platform |
-| SEC-8 | Medium | Error details shown to visitors | xfail test | platform |
-| SEC-9 | Medium | Unverified email accepted as the account | xfail test | platform (verify after merge) |
-| SEC-10 | Medium | Weak or placeholder `cookie_secret` not refused | change needed | platform |
-| SEC-11 | Medium | Free trial can be claimed repeatedly | change needed | platform |
-| SEC-12 | Low | Markdown injection through file names and .bib keys | xfail test | UX |
-| SEC-13 | Low | Uploaded file names written to the log | xfail test | UX |
-| SEC-14 | Low | LaTeX headings kept in the word ledger | xfail test | rewriting |
-| SEC-15 | Low | Checkout session id from the URL not validated | xfail test | platform |
-| SEC-16 | Low | Delayed payments dropped; no refund handling | xfail test | platform |
-| SEC-17 | Low | Prompt injection from manuscript text | change needed | rewriting (verify after merge) |
-| SEC-18 | Low | Markdown report does not escape content | accepted, optional fix | rewriting |
-| SEC-19 | Medium | Unpinned dependencies; audit not yet run | change needed | platform |
-| SEC-20 | Low | Sign-in cookies lack the Secure flag | owner confirmation | hosting |
-| SEC-21 | Low | Text after the reference list sent to Crossref | xfail test | manuscripts |
+| SEC-1 | High | Slow regular expressions stall every session | Open | 12 strict xfails in tests/test_security_redos.py; owned by manuscripts and rewriting |
+| SEC-2 | High | No size, page or text limits on uploads | Open | 4 strict xfails in tests/test_security_uploads.py; owned by manuscripts |
+| SEC-3 | High | Overlapping rewrites overspend the balance | Fixed (e2fceb1) | Words reserved under the account lock before the call, unused words released once; test_overlapping_rewrites_cannot_exceed_the_balance passes |
+| SEC-4 | High | `.env.example` turns on development sign-in | Fixed (e29b52c) | `.env.example` sets `false`; DEV_MODE also needs a localhost `APP_BASE_URL`; test_dev_mode_works_only_on_a_localhost_address |
+| SEC-5 | Medium | Crossref calls exceed the public pool limit | Open | Strict xfail in tests/test_security_third_parties.py; owned by manuscripts |
+| SEC-6 | Medium | Rewrite charge does not follow OpenAI cost | Fixed (c964b4b) | `words_to_charge` is the larger of words and characters / 10; output budget follows the passage; both SEC-6 tests pass |
+| SEC-7 | Medium | Streamlit usage statistics and cookie | Fixed (e29b52c) | `[browser] gatherUsageStats = false`; browser check on the live site still due (owner item 10) |
+| SEC-8 | Medium | Error details shown to visitors | Fixed (e29b52c) | `[client] showErrorDetails = "none"`; database outages handled since the platform merge (QA-2) |
+| SEC-9 | Medium | Unverified email accepted as the account | Fixed (platform merge; xfail retired in b45c7df) | `email_from_identity` refuses `email_verified` false |
+| SEC-10 | Medium | Weak or placeholder `cookie_secret` not refused | Fixed (e29b52c) | Production start-up stops on a placeholder or a secret under 32 characters, without showing it |
+| SEC-11 | Medium | Free trial can be claimed repeatedly | Partly fixed (2c81009) | `trial_grants` keeps the salted hash through deletion; a new Google account still gets a trial and there is no daily cap |
+| SEC-12 | Low | Markdown injection through file names and .bib keys | Fixed (4c13564) | `md_text` escapes file names, .bib keys and emails; the SEC-12 test passes |
+| SEC-13 | Low | Uploaded file names written to the log | Fixed (UX merge; xfail retired in b45c7df) | The log records the suffix and the exception type only |
+| SEC-14 | Low | LaTeX headings kept in the word ledger | Fixed (rewriting merge; xfail retired in b45c7df) | Ledger reasons are "Rewrite (N words)" and "Rewrite: N unused words returned" |
+| SEC-15 | Low | Checkout session id from the URL not validated | Fixed (c7e81a3) | Only `cs_(test\|live)_` ids of the account's own pending checkouts are looked up |
+| SEC-16 | Low | Delayed payments dropped; no refund handling | Partly fixed (b45c7df, 1330314) | Delayed payments wait and are credited (platform merge); `charge.refunded` removes unspent words; disputes not handled |
+| SEC-17 | Low | Prompt injection from manuscript text | Fixed (rewriting merge; verified) | System message, random-tag markers, validation of every rewrite and an output cap; three tests named in the Fix pass |
+| SEC-18 | Low | Markdown report does not escape content | Accepted | Unchanged; the file is not rendered by the app |
+| SEC-19 | Medium | Unpinned dependencies; audit not yet run | Partly fixed | requirements.txt bounds each package from the tested version to the next major; no lock file, and no audit run (pip-audit not installed) |
+| SEC-20 | Low | Sign-in cookies lack the Secure flag | Open (owner) | No code change possible; serve over HTTPS only and confirm on the live site |
+| SEC-21 | Low | Text after the reference list sent to Crossref | Open | Strict xfail in tests/test_security_third_parties.py; owned by manuscripts |
 
-Nothing was fixed in this branch: every fix falls in files that another workstream owns. QA-1 and QA-2 are in docs/QA_TEST_PLAN.md.
+The review itself changed no code. The fixes came later, in the workstream merges and in the
+fix pass described below. QA-1 and QA-2 are in docs/QA_TEST_PLAN.md; both are fixed.
 
 Severity follows the effect on a paying launch. High means one visitor, with no special access, can deny the service to everyone or take paid work without paying. Medium means a real exposure that needs a precondition or that costs money slowly. Low means a limited leak or a correctness issue with a small blast radius.
+
+## Fix pass
+
+On 12 December 2026, on branch `launch/phase1`, the suite was repaired after the workstream
+merges and the findings outside the manuscripts workstream were fixed, test first where no
+test existed. Commits: b45c7df (suite repair; xfails retired for SEC-9, SEC-13, SEC-14,
+SEC-16 delayed payments, QA-1 and QA-2), e2fceb1 (SEC-3), c964b4b (SEC-6), e29b52c (SEC-4,
+SEC-7, SEC-8, SEC-10), 2c81009 (SEC-11), c7e81a3 (SEC-15), 1330314 (SEC-16 refunds) and
+4c13564 (SEC-12).
+
+Result: 615 passed, 27 skipped, 18 xfailed, against 36 failed, 515 passed, 20 skipped and 31
+xfailed before. The remaining xfails belong to SEC-1, SEC-2, SEC-5 and SEC-21. The new skips
+are PostgreSQL variants, which need `TEST_DATABASE_URL`.
+
+SEC-17 needed no change: tests/test_rewrite_validation.py::test_prompt_keeps_passage_out_of_the_instructions,
+::test_prompt_markers_cannot_be_guessed_by_the_manuscript and
+tests/test_rewrite_recovery.py::test_model_that_obeys_an_injected_instruction_is_rejected
+cover the merged design. Migrations 3 (`trial_grants`) and 4 (refund columns on `purchases`)
+are new, and the Stripe endpoint needs `charge.refunded` added. docs/work/F-security-fixes.md
+records the decisions, the nine test expectations that changed and why, and the owner's
+remaining steps.
 
 ## Method
 
@@ -64,7 +86,7 @@ No OpenAI or Stripe call was made, and no manuscript content was sent anywhere. 
 6. **Crossref.** On request only. Each reference sends its DOI, or the first 400 characters of the entry, to `api.crossref.org`, with `doi.org` as a fallback; up to 50 references, two at a time (feedback/reference_checker.py:320, 342-363). The User-Agent names the app and `CROSSREF_MAILTO`.
 7. **OpenAI.** On request, for a signed-in visitor with enough words. Passages of up to 1,500 characters, at most 20,000 characters per request (app.py:69), four at a time (feedback/rewrite.py:127). No email address or user identifier is sent.
 8. **Exports.** The PDF report, Markdown report, clean PDF and tracked-changes Word file are built in memory for `st.download_button`. Text is escaped in the PDF (no `/URI` annotations from markup) and in the Word XML (tested).
-9. **What persists.** The word ledger (email, change, reason, reference, date) and pending checkouts. After the platform merge: account rows, purchase records, usage records, and pseudonymous events and finding feedback with no text. None of these holds manuscript text, apart from SEC-14.
+9. **What persists.** The word ledger (email, change, reason, reference, date) and pending checkouts. After the platform merge: account rows, purchase records, usage records, and pseudonymous events and finding feedback with no text. None of these holds manuscript text; SEC-14, which kept LaTeX headings in the ledger, is fixed.
 10. **Session end.** Session state is dropped. The hand-over entry expires after 15 minutes if not claimed.
 
 ## Findings
@@ -282,15 +304,16 @@ In feedback/reference_checker.py:150-163 the last reference runs to the end of t
 These need an account setting, a contract or legal advice, and code cannot settle them.
 
 1. **OpenAI.** In the organisation's data controls, confirm that sharing API inputs and outputs for model improvement is off. Accept OpenAI's data processing addendum. Decide whether to apply for zero data retention, which OpenAI grants on approval for eligible endpoints. Set a monthly budget and usage alerts on the project.
-2. **Stripe.** Stripe's DPA is part of the Stripe services agreement; confirm the account is in the operator's legal name. Decide the refund policy and, for consumers, how to obtain the express consent and acknowledgement that end the 14-day cancellation right for digital content (see the editor notes in assets/legal/terms.md). Decide whether to enable only card payments until SEC-16 is fixed.
+2. **Stripe.** Stripe's DPA is part of the Stripe services agreement; confirm the account is in the operator's legal name. Decide the refund policy and, for consumers, how to obtain the express consent and acknowledgement that end the 14-day cancellation right for digital content (see the editor notes in assets/legal/terms.md). Refunds now remove the unspent words (SEC-16), but disputes are not handled: watch for them in the dashboard and adjust the ledger by hand if one is lost.
 3. **Google.** Complete the OAuth consent screen with the app name and the privacy and terms URLs, keep the default scopes, and restrict the redirect URI to the production address.
 4. **Hosting.** Confirm that Streamlit Community Cloud's terms allow this commercial use, where it processes data, and whether it offers a DPA. Its trust page names no region. If the Stripe webhook runs elsewhere, the same questions apply to that host.
 5. **Database.** Name the provider and region, and confirm its DPA, encryption at rest, TLS (`sslmode=require` in `DATABASE_URL`) and backup retention.
 6. **Sentry**, if used: DPA and data region.
 7. **Retention.** Set how long purchase records are kept for accounting and tax, and state the period in the privacy notice.
 8. **Regulator.** Name the supervisory authority, check whether the operator must pay the ICO data protection fee, and take advice on an EU representative if serving EU users without an EU establishment.
-9. **Secrets and settings.** Generate a strong `cookie_secret` (SEC-10), set `CROSSREF_MAILTO` to a monitored address (SEC-5), set `REDPEN_DEV_MODE=false` and `APP_ENV=production` (SEC-4).
+9. **Secrets and settings.** Generate a strong `cookie_secret` (SEC-10; production now refuses a weak one), set `CROSSREF_MAILTO` to a monitored address (SEC-5), set `REDPEN_DEV_MODE=false` and `APP_ENV=production` (SEC-4).
 10. **Browser check after SEC-7.** On the live site, confirm in developer tools that only `_streamlit_xsrf` is set before sign-in, that `_streamlit_user` and `_streamlit_user_tokens` (possibly split into numbered parts) and `scholarfix_handover` appear only around sign-in, and that no request goes to `data.streamlit.io`.
+11. **Dependencies (SEC-19).** Before each release, run `pip-audit -r requirements.txt -r requirements-webhook.txt` in a clean virtual environment, and consider a lock file.
 
 ## Legal pages
 
