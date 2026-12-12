@@ -98,9 +98,11 @@ account cannot be reached. It tries again after 20 seconds.
    that PDF falls back to Times, which drops some of them.
 3. In the app's Settings > Secrets, paste the filled-in `.streamlit/secrets.toml.example`.
    Generate `cookie_secret` and `ANALYTICS_SALT` with
-   `python -c "import secrets; print(secrets.token_urlsafe(32))"`, and keep
-   `ANALYTICS_SALT` fixed afterwards, because changing it splits every user's analytics
-   history in two.
+   `python -c "import secrets; print(secrets.token_urlsafe(48))"`. In production the app
+   refuses to start if `cookie_secret` is a placeholder or shorter than 32 characters, and
+   if `ANALYTICS_SALT` is shorter than 16. Keep `ANALYTICS_SALT` fixed afterwards: changing
+   it splits every user's analytics history in two and makes the stored free-trial records
+   unrecognisable, so deleted accounts could claim the trial again.
 
 Community Cloud copies each top-level secret that is a string or a number into the
 environment before the app starts, which is how the app reads `DATABASE_URL`,
@@ -111,7 +113,14 @@ it.
 
 Settings that must be right in production: `APP_ENV = "production"`, no `REDPEN_DEV_MODE`,
 `APP_BASE_URL` set to the app's `https://` address, and `ADMIN_EMAILS` set to the Google
-address that should see `?page=admin`.
+address that should see `?page=admin`. Also set `CONTACT_EMAIL` (shown on the legal pages)
+and `CROSSREF_MAILTO`, a monitored address that moves reference lookups to Crossref's polite
+pool (three requests at a time instead of one); the start-up check warns about the first and
+does not check the second.
+
+Streamlit sets its sign-in cookies without the `Secure` flag, and no setting changes that
+(SEC-20). Serve the app only over HTTPS, which Community Cloud does, and confirm in the
+browser's developer tools on the live site that the cookies are sent only over HTTPS.
 
 ## 4. Webhook service
 
@@ -146,6 +155,12 @@ and outcomes, never email addresses.
 ## 5. Stripe
 
 Do everything in test mode first, then repeat it in live mode.
+
+Test mode needs `APP_ENV=development` on both the app and the webhook host, because production
+refuses a `sk_test_` key and the production webhook ignores test-mode events. Run test mode as
+a staging deployment (ideally with its own database, such as a Neon branch), leave
+`REDPEN_DEV_MODE` unset so that real Google sign-in is used, and change `APP_ENV` to
+`production` together with the live key, live Price IDs and live signing secret when you go live.
 
 1. Products: in the Stripe dashboard, under Product catalogue, create one product per pack in
    `assets/billing_plans.json` (10,000 words and 50,000 words) with a one-off price in GBP.
@@ -259,9 +274,15 @@ After each deployment:
    Stripe; the endpoint's page in Stripe should show the webhook deliveries with 200
    responses; `scripts/reconcile_payments.py` should report nothing to do. Refund the payment
    in Stripe afterwards if you wish.
-6. Signed out, open the sample paper (or upload a manuscript), then sign in. The document
-   should still be open when you return from Google. Uploaded files survive sign-in only once
-   `load_document` records them for the hand-over; the sample paper always does.
+6. Signed out, open the sample paper, then upload a manuscript, and sign in each time. The
+   document should still be open when you return from Google. The hand-over is kept in the
+   app's memory for 15 minutes, so a restart or a slow sign-in means uploading again.
+7. In the browser's developer tools, check that no request goes to `data.streamlit.io` and
+   that only the cookies named in the privacy notice are set.
+
+Before each release, in a clean virtual environment, run
+`pip install pip-audit && pip-audit -r requirements.txt -r requirements-webhook.txt` and read
+the result (SEC-19).
 
 ## 10. Rollback
 
