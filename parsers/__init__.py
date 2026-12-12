@@ -4,6 +4,70 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from typing import NamedTuple
+
+from parsers.quality import ExtractionQuality
+
+SOURCE_KINDS = {".pdf": "pdf", ".docx": "docx", ".tex": "tex"}
+
+
+class ExtractedDocument(NamedTuple):
+    """Text extracted from an upload, with a rating of how far it can be trusted."""
+
+    raw_text: str
+    check_text: str
+    quality: ExtractionQuality
+
+    @property
+    def source_kind(self) -> str:
+        """``"pdf"``, ``"docx"`` or ``"tex"``."""
+        return self.quality.source
+
+
+def source_kind(name: str) -> str:
+    """``"pdf"``, ``"docx"`` or ``"tex"`` for a file name; raises ``ValueError`` otherwise."""
+    kind = SOURCE_KINDS.get(Path(name).suffix.lower())
+    if kind is None:
+        raise ValueError("Unsupported file type.")
+    return kind
+
+
+def extract_document_with_quality(name: str, data: bytes) -> ExtractedDocument:
+    """Extract text from an upload and rate the extraction.
+
+    ``raw_text`` is the plain text shown to the user and sent for rewriting.
+    ``check_text`` is what the math and citation checks should read: for
+    LaTeX it is the raw source, because plain-text conversion removes
+    ``\\cite`` keys and math delimiters. ``quality`` says whether findings
+    drawn from the text can be presented without a caveat.
+    """
+    kind = source_kind(name)
+    if kind == "pdf":
+        from parsers.pdf_parser import extract_pdf
+        from parsers.quality import assess_pdf
+
+        extraction = extract_pdf(data)
+        quality = assess_pdf(extraction.text, extraction.pages, extraction.repeated_lines_removed)
+        return ExtractedDocument(extraction.text, extraction.text, quality)
+    if kind == "docx":
+        from parsers.docx_parser import extract_docx
+        from parsers.quality import assess_docx
+
+        text = extract_docx(BytesIO(data)).text
+        return ExtractedDocument(text, text, assess_docx(text))
+
+    from parsers.quality import assess_tex
+    from parsers.tex_parser import decode_source, extract_tex
+
+    source, decoding_problems = decode_source(data)
+    extraction = extract_tex(source)
+    quality = assess_tex(
+        extraction.text,
+        missing_inputs=extraction.missing_inputs,
+        used_fallback=extraction.used_fallback,
+        decoding_problems=decoding_problems,
+    )
+    return ExtractedDocument(extraction.text, source, quality)
 
 
 def extract_document(name: str, data: bytes) -> tuple[str, str]:
@@ -14,20 +78,5 @@ def extract_document(name: str, data: bytes) -> tuple[str, str]:
     and citation checks should read: for LaTeX it is the raw source, because
     plain-text conversion removes ``\\cite`` keys and math delimiters.
     """
-    suffix = Path(name).suffix.lower()
-    if suffix == ".pdf":
-        from parsers.pdf_parser import extract_pdf_text
-
-        text = extract_pdf_text(BytesIO(data))
-        return text, text
-    if suffix == ".docx":
-        from parsers.docx_parser import extract_docx_text
-
-        text = extract_docx_text(BytesIO(data))
-        return text, text
-    if suffix == ".tex":
-        from parsers.tex_parser import extract_tex_text
-
-        source = data.decode("utf-8", errors="replace")
-        return extract_tex_text(BytesIO(data)), source
-    raise ValueError("Unsupported file type.")
+    document = extract_document_with_quality(name, data)
+    return document.raw_text, document.check_text
