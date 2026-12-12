@@ -1,7 +1,8 @@
 # What webhook_app.py needs on its own host; it does not need Streamlit or the stripe SDK.
-starlette>=0.46,<2
-uvicorn>=0.34,<1
-python-dotenv>=0.21,<2
-psycopg[binary]>=3.3,<4
+# Exact versions, as in requirements.txt; the tests workflow installs both files together.
+starlette==0.46.2
+uvicorn==0.34.3
+python-dotenv==0.21.0
+psycopg[binary]==3.3.10
 # Optional error monitoring: uncomment to install, then set SENTRY_DSN.
 # sentry-sdk>=2,<4

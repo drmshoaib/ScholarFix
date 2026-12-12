@@ -16,6 +16,9 @@ os.environ.setdefault("SCHOLARFIX_DB_PATH", os.path.join(tempfile.mkdtemp(), "le
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+# An absolute path: newer Streamlit resolves a relative one against this file.
+APP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+
 import app as app_module  # noqa: E402
 from feedback.findings import Finding  # noqa: E402
 from feedback.reference_checker import ERROR as REFERENCE_ERROR  # noqa: E402
@@ -33,7 +36,7 @@ def signed_out(monkeypatch):
 
 
 def start(page: str | None = None) -> AppTest:
-    at = AppTest.from_file("app.py", default_timeout=TIMEOUT)
+    at = AppTest.from_file(APP_SCRIPT, default_timeout=TIMEOUT)
     if page:
         at.query_params["page"] = page
     return at.run()

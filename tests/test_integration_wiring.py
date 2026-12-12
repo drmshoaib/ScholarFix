@@ -23,6 +23,9 @@ os.environ.setdefault("SCHOLARFIX_DB_PATH", os.path.join(tempfile.mkdtemp(), "le
 import streamlit as st  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+# An absolute path: newer Streamlit resolves a relative one against this file.
+APP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+
 import accounts.store  # noqa: E402
 import analytics  # noqa: E402
 import app as app_module  # noqa: E402
@@ -75,7 +78,7 @@ def names(record) -> list[str]:
 def start(dev: bool = False) -> AppTest:
     if dev:
         config.DEV_MODE = True
-    return AppTest.from_file("app.py", default_timeout=TIMEOUT).run()
+    return AppTest.from_file(APP_SCRIPT, default_timeout=TIMEOUT).run()
 
 
 def button(at: AppTest, label: str):

@@ -150,7 +150,7 @@ The workstream walked the visitor's journey and fixed the friction found:
 - **Findings from poor extractions are softened** and the file is reported as the problem.
 - **Uploads over the limits are refused** with a message naming the limit.
 - **A file that fails to read is not read again** on every rerun.
-- **The `requirements_clean.txt` duplicate is gone**, and dependencies have upper bounds.
+- **The `requirements_clean.txt` duplicate is gone**, and every dependency is pinned to one version. Ranges were tried first, but the first CI run installed Streamlit 1.68 and PyMuPDF 1.28, which the code had never run on, so the pins are now the versions tested locally (and, for stripe, Authlib and psycopg, in CI).
 - **Twelve existing test expectations changed** (nine in the security fix pass, three in the final integration), each recorded with its reason in `docs/work/F-security-fixes.md` and `docs/work/G-final-integration.md`. None was deleted or weakened to hide a failure.
 
 ## Acceptance review fixes

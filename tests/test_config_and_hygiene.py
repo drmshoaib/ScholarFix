@@ -70,7 +70,9 @@ def test_requirements_are_reproducible() -> None:
 
 
 @pytest.mark.parametrize("name", ["requirements.txt", "requirements-webhook.txt"])
-def test_every_requirement_has_a_lower_and_an_upper_bound(name: str) -> None:
+def test_every_requirement_is_pinned_exactly(name: str) -> None:
+    # A range let CI install Streamlit 1.68 and PyMuPDF 1.28, which the code had never run
+    # on; Streamlit Community Cloud would do the same. Each package is pinned to one version.
     lines = [
         line.strip()
         for line in (PROJECT_ROOT / name).read_text(encoding="utf-8").splitlines()
@@ -79,7 +81,22 @@ def test_every_requirement_has_a_lower_and_an_upper_bound(name: str) -> None:
 
     assert lines
     for line in lines:
-        assert re.search(r">=\s*\d", line) and re.search(r",\s*<\s*\d", line), line
+        assert re.fullmatch(r"[A-Za-z0-9_.\-]+(\[[a-z0-9,\-]+\])?==\d+(\.\d+)*", line), line
+
+
+def test_the_app_and_the_webhook_pin_shared_packages_alike() -> None:
+    def pins(name: str) -> dict[str, str]:
+        found = {}
+        for line in (PROJECT_ROOT / name).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                package, version = line.split("==")
+                found[package.split("[")[0].lower()] = version
+        return found
+
+    app, webhook = pins("requirements.txt"), pins("requirements-webhook.txt")
+    for package in app.keys() & webhook.keys():
+        assert app[package] == webhook[package], package
 
 
 def test_pyproject_matches_requirements() -> None:
