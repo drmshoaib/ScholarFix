@@ -242,6 +242,30 @@ def test_oversized_latex_is_refused_quickly() -> None:
         signal.signal(signal.SIGALRM, previous)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="SEC-2: the macro expansion cap is checked only after a whole pass",
+)
+def test_macro_expansion_stays_within_its_cap() -> None:
+    """Applies once the manuscripts workstream adds ``expand_text_macros``; skipped before.
+
+    A 300-character macro used 100,000 times gives 30 MB in one pass, six times the cap of
+    5,000,000 characters. A 25 MB upload would give about 3.75 GB.
+    """
+    from parsers import tex_parser
+
+    expand = getattr(tex_parser, "expand_text_macros", None)
+    if expand is None:
+        pytest.skip("macro expansion is not in this branch")
+    cap = getattr(tex_parser, "_MAX_EXPANDED_LENGTH", 5_000_000)
+
+    try:
+        expanded, _count = expand("\\x " * 100_000, {"x": "y" * 300})
+    except ValueError:
+        return  # refusing the document is also acceptable
+    assert len(expanded) <= cap
+
+
 def test_latex_input_commands_do_not_read_server_files(tmp_path: Path) -> None:
     """\\input and similar commands are treated as text; no file is opened."""
     pytest.importorskip("pylatexenc")

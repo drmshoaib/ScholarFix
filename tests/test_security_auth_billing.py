@@ -208,6 +208,28 @@ def test_ledger_does_not_keep_manuscript_headings(rewrite_harness, monkeypatch) 
 
 @pytest.mark.xfail(
     strict=True,
+    reason="SEC-6: words are counted by spaces, so text joined by commas is nearly free",
+)
+def test_charge_follows_the_length_of_the_text(rewrite_harness, monkeypatch) -> None:
+    """1,450 characters of prose joined by commas are sent to OpenAI and charged as one word."""
+    store = rewrite_harness
+    sent = []
+
+    def fake_rewrite(passages, **_kwargs):
+        sent.extend(text for text, rewritable in passages if rewritable)
+        return [RewriteItem(text, text + " Indeed.") for text, _ in passages]
+
+    monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
+    app.run_rewrite("Results", ",".join(["word"] * 290) + ".", "Neutral",
+                    "Specialists in my field", "Light")
+
+    characters = sum(len(text) for text in sent)
+    assert characters > 1_000
+    assert 1_000 - store.balance(BUYER) >= characters // 10
+
+
+@pytest.mark.xfail(
+    strict=True,
     reason="SEC-6: max_tokens is 2,000 for every passage, whatever its length or charge",
 )
 def test_rewrite_output_budget_follows_the_input() -> None:

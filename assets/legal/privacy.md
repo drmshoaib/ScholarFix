@@ -14,7 +14,8 @@ evidence for each statement and the matters the owner must confirm. Before launc
      fixed; the sentence about LaTeX headings in the account history goes if SEC-14 is fixed.
    - "Reference verification": the sentence about nearby text goes once SEC-21 is fixed.
 3. "Error reports" applies only if SENTRY_DSN is set in production. Delete that paragraph
-   and its line under "Who receives your information" if it is not.
+   and its line under "Who receives your information" if it is not. If the Stripe webhook
+   runs on a host other than Streamlit Community Cloud, add that host to the same list.
 4. If the operator has no establishment in the EU but serves people there, take advice on
    whether an EU representative is needed (Article 27 EU GDPR) and add it here.
 
