@@ -108,7 +108,7 @@ class _Reader:
             elif tag == _w("tab"):
                 pieces.append("\t")
             elif tag in (_w("br"), _w("cr")):
-                pieces.append(" ")
+                pieces.append("\n")  # as python-docx's paragraph.text gives it
             elif tag == _w("noBreakHyphen"):
                 pieces.append("-")
             elif tag == _w("footnoteReference"):
@@ -128,7 +128,8 @@ class _Reader:
         extra: list = []
         for child in paragraph:
             self._inline(child, out, notes, extra)
-        text = re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+        text = re.sub(r"[ \t]{2,}", " ", "".join(out))
+        text = re.sub(r"[ \t]*\n[ \t]*", "\n", text).strip()
         return text, notes, extra
 
     # Block content ----------------------------------------------------------

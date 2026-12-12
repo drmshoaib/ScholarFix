@@ -66,7 +66,7 @@ _FUNDING_PROSE_RE = re.compile(
 _HEADING_PREFIX = r"^[ \t]*(?:§+[ \t]*)?(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*\|?[ \t]+)?"
 # A word is what a word processor counts: a run of characters between spaces that has a
 # letter or a digit in it. Punctuation on its own (an en dash, "=") is not a word.
-_WORD_RE = re.compile(r"[^\s]*[^\W_][^\s]*")
+_HAS_WORD_CHARACTER_RE = re.compile(r"[^\W_]")
 # Over a limit by no more than this share is reported as "slightly over".
 NEAR_LIMIT_SHARE = 0.05
 _LATEX_MARKUP_RE = re.compile(r"\$[^$]*\$|(?<!\\)%.*|\\[A-Za-z@]+\*?(?:\[[^\]]*\])*")
@@ -130,7 +130,7 @@ def load_profiles(path: Path) -> dict[str, JournalRequirements]:
 
 
 def _count_words(text: str) -> int:
-    return len(_WORD_RE.findall(text))
+    return sum(1 for token in text.split() if _HAS_WORD_CHARACTER_RE.search(token))
 
 
 def sections_present(text: str, source: str = "") -> set[str]:

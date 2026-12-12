@@ -90,7 +90,10 @@ _CAPITALISED_WORDS = {
     "IT", "WE", "DO", "SO", "UP", "OUT", "NOTE", "NB", "PS", "ET", "AL",
 }  # fmt: skip
 _ROMAN_NUMERAL_RE = re.compile(r"^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$")
-_NOT_PROSE_RE = re.compile(r"\S+@\S+|https?://\S+|www\.\S+|\b10\.\d{4,9}/\S+|\b(?:doi|DOI):\s*\S+")
+# E-mail addresses start matching only at the start of a token, which keeps the scan linear.
+_NOT_PROSE_RE = re.compile(
+    r"(?<!\S)[^\s@]*@\S+|https?://\S+|www\.\S+|\b10\.\d{4,9}/\S+|\b(?:doi|DOI):\s*\S+"
+)
 _BACK_MATTER_HEADING_RE = re.compile(
     r"^[ \t]*(?:§+[ \t]*)?(?:\d+\.?[ \t]+)?(?:acknowledge?ments?|funding(?: information)?"
     r"|author contributions?|conflicts? of interest|competing interests?|declarations?"
@@ -233,18 +236,22 @@ def long_sentence_finding(body: str) -> Finding | None:
 def repeated_word_finding(body: str) -> Finding | None:
     """Flag accidental repetitions such as "the the"."""
     quotes = []
+    count = 0
     for match in _REPEATED_WORD_RE.finditer(body):
         if match.group(1).lower() in _ALLOWED_REPEATS:
             continue
-        start, end = max(match.start() - 45, 0), min(match.end() + 45, len(body))
-        snippet = " ".join(body[start:end].split())
-        quotes.append(Quote(text=f"…{snippet}…", location=_location(body, match.group())))
-    if not quotes:
+        count += 1
+        if len(quotes) < _MAX_QUOTES:
+            start, end = max(match.start() - 45, 0), min(match.end() + 45, len(body))
+            snippet = " ".join(body[start:end].split())
+            location = section_at(body, match.start()) or ""
+            quotes.append(Quote(text=f"…{snippet}…", location=location))
+    if not count:
         return None
     return Finding(
         severity="medium",
         category="Clarity",
-        title=f"{_plural(len(quotes), 'repeated word')}",
+        title=f"{_plural(count, 'repeated word')}",
         detail="The same word appears twice in a row.",
         quotes=tuple(quotes[:_MAX_QUOTES]),
         suggestion="Delete the repeated word.",

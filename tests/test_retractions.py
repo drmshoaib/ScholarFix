@@ -169,3 +169,13 @@ def test_expression_of_concern_is_medium() -> None:
     concern = [finding for finding in findings if "concern" in finding.title]
     assert [finding.severity for finding in concern] == ["medium"]
     assert not [finding for finding in findings if "retracted" in finding.title]
+
+
+def test_a_search_match_with_another_year_does_not_carry_a_retraction() -> None:
+    reference = Reference("[9]", f"{TEXT} (2011).")
+    fetch = make_fetch(search=[_work([RETRACTION])])
+
+    result = verify_reference(reference, fetch)
+
+    assert result.status == MISMATCH
+    assert not result.retraction

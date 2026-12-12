@@ -380,3 +380,30 @@ def test_consistent_spelling_names_and_references_are_left_alone() -> None:
         for finding in integrity_findings(text, source_kind="docx")
         if finding.category == "Consistency"
     ]
+
+
+def test_different_works_sharing_a_doi_are_reported_less_severely() -> None:
+    entries = [
+        (
+            "[1]",
+            "A. Author, Tides in estuaries, in: Synthetic Seas, 2020, pp. 1-20. doi:10.5555/bk",
+        ),
+        (
+            "[2]",
+            "B. Writer, Storm surges and waves, in: Synthetic Seas, 2020, 21-40. doi:10.5555/bk",
+        ),
+    ]
+
+    findings = duplicate_findings_from_entries(entries)
+
+    assert _titles(findings) == ["Different entries give the same DOI"]
+    assert findings[0].severity == "medium"
+
+
+def test_latex_labels_given_as_options_are_defined() -> None:
+    source = (
+        "\\begin{document}\n\\begin{lstlisting}[language=Python, label=lst:fit]\nx = 1\n"
+        "\\end{lstlisting}\nListing~\\ref{lst:fit} fits the model.\n\\end{document}"
+    )
+
+    assert latex_findings(source) == []

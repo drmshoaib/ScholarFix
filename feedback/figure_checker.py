@@ -61,6 +61,9 @@ _FOREIGN_BEFORE_RE = re.compile(
     r"|\[\d+(?:[,\u2013-]\d+)*,\s*|\bref\.\s*\d+,?\s*)$",
     flags=re.IGNORECASE,
 )
+_LINE_WINDOW = 400  # characters examined either side of a mention or caption
+# More references to missing captions than this suggests the captions were not read.
+_MAX_MISSING = 5
 _ROMAN_VALUES = {"I": 1, "V": 5, "X": 10, "L": 50}
 
 
@@ -139,7 +142,7 @@ def _is_foreign(text: str, start: int, end: int) -> bool:
 
 
 def _snippet(text: str, start: int, end: int, width: int = 70) -> str:
-    left = max(text.rfind("\n\n", 0, start), start - width, 0)
+    left = max(text.rfind("\n\n", max(start - width, 0), start), start - width, 0)
     right = min(end + width, len(text))
     next_break = text.find("\n\n", end)
     if next_break != -1:
@@ -156,7 +159,10 @@ def _location(text: str, offset: int) -> str:
 
 def _starts_paragraph(text: str, start: int) -> bool:
     """Whether a line begins a paragraph: a blank line or a finished sentence comes before it."""
-    before = text[:start].rstrip(" \t")
+    window = max(start - _LINE_WINDOW, 0)
+    before = text[window:start].rstrip(" \t")
+    if window and "\n" not in before:
+        return False  # within a very long line
     if not before:
         return True
     previous = before[:-1] if before.endswith("\n") else before
@@ -201,11 +207,15 @@ def find_mentions(text: str, caption_offsets: set[int]) -> dict[_Item, list[int]
     """Mentions of figures and tables outside captions: item -> [offsets]."""
     mentions: dict[_Item, list[int]] = defaultdict(list)
     for match in _MENTION_RE.finditer(text):
-        line_start = text.rfind("\n", 0, match.start()) + 1
+        # Only a short stretch around the mention is examined, so that very long lines
+        # (text extracted without line breaks) are not scanned again for every mention.
+        window = max(match.start() - _LINE_WINDOW, 0)
+        line_start = text.rfind("\n", window, match.start()) + 1 or window
         if line_start in caption_offsets and not text[line_start : match.start()].strip():
             continue  # the caption's own label
-        line_end = text.find("\n", match.end())
-        if _LEADER_RE.search(text[line_start : line_end if line_end != -1 else len(text)]):
+        line_end = text.find("\n", match.end(), match.end() + _LINE_WINDOW)
+        line = text[line_start : line_end if line_end != -1 else match.end() + _LINE_WINDOW]
+        if _LEADER_RE.search(line):
             continue  # an entry in a list of figures
         if match.group("prefix") or _is_foreign(text, match.start(), match.end()):
             continue
@@ -262,6 +272,8 @@ def plain_text_findings(text: str, source_kind: str = "pdf") -> list[Finding]:
         cited_gaps = [n for n in gaps if _Item(kind, series, n) in in_series]
         silent_gaps = [n for n in gaps if n not in cited_gaps]
         beyond = sorted(item.number for item in in_series if item.number > highest)
+        if len(cited_gaps) + len(beyond) > _MAX_MISSING:
+            continue  # too many to be slips: the captions were probably not extracted
 
         for number in cited_gaps + beyond:
             item = _Item(kind, series, number)
@@ -399,6 +411,7 @@ _REF_RE = re.compile(
     r"\s*\{(?P<keys>[^{}]+)\}(?:\s*\{(?P<second>[^{}]+)\})?"
     r"|\\hyperref\s*\[(?P<hyper>[^\]]+)\]"
 )
+_OPTION_LABEL_RE = re.compile(r"[\[,]\s*label\s*=\s*\{?([^,{}\]\s]+)\}?")
 _ANY_ARGUMENT_RE = re.compile(r"\\[A-Za-z@]+\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
 _FLOAT_RE = re.compile(
     r"\\begin\{(?P<env>figure\*?|table\*?|wrapfigure|wraptable|sidewaysfigure|sidewaystable"
@@ -445,6 +458,8 @@ def latex_findings(source: str, incomplete: bool = False) -> list[Finding]:
     begin = source.find("\\begin{document}")
     preamble = source[:begin] if begin != -1 else ""
     labels = Counter(key.strip() for key in _LABEL_RE.findall(source) if "#" not in key)
+    # Labels given as an option, e.g. \begin{lstlisting}[label=lst:x] or tcolorbox, count too.
+    option_labels = {key.strip() for key in _OPTION_LABEL_RE.findall(source) if "#" not in key}
     references: dict[str, int] = {}
     for match in _REF_RE.finditer(source):
         groups = [match.group("keys"), match.group("second"), match.group("hyper")]
@@ -460,7 +475,7 @@ def latex_findings(source: str, incomplete: bool = False) -> list[Finding]:
         or re.search(r"\\externaldocument|\\zexternaldocument", source)
     )
     findings: list[Finding] = []
-    undefined = [key for key in references if key not in labels]
+    undefined = [key for key in references if key not in labels and key not in option_labels]
     if undefined:
         unsure = incomplete or hidden_labels
         findings.append(

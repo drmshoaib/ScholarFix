@@ -206,11 +206,20 @@ def duplicate_findings_from_entries(entries: list[tuple[str, str]]) -> list[Find
         years = set(re.findall(r"\b(?:1[6-9]|20)\d{2}\b", text))
         token_sets.append((label, set(tokens), years, len(tokens)))
 
+    texts = {label: set(tokens) for label, tokens, _years, _length in token_sets}
     exact: list[tuple[str, ...]] = []
+    shared_doi: list[tuple[str, ...]] = []
     for group in list(by_doi.values()) + list(by_text.values()):
-        if len(group) > 1 and tuple(group) not in exact:
-            exact.append(tuple(group))
-    exact_pairs = {frozenset(group) for group in exact}
+        if len(group) < 2 or tuple(group) in exact or tuple(group) in shared_doi:
+            continue
+        first = texts[group[0]]
+        similar = all(
+            len(first & texts[label]) / max(len(first | texts[label]), 1) >= 0.5
+            for label in group[1:]
+        )
+        # Two chapters of one book are sometimes cited with the book's DOI.
+        (exact if similar else shared_doi).append(tuple(group))
+    exact_pairs = {frozenset(group) for group in exact + shared_doi}
 
     near: list[tuple[str, str]] = []
     for index, (label, tokens, years, length) in enumerate(token_sets):
@@ -239,6 +248,20 @@ def duplicate_findings_from_entries(entries: list[tuple[str, str]]) -> list[Find
                 + ".",
                 suggestion="Keep one entry for each work and update the citations that "
                 "point to the others.",
+            )
+        )
+    if shared_doi:
+        findings.append(
+            Finding(
+                severity="medium",
+                category=CATEGORY,
+                title="Different entries give the same DOI",
+                detail="These entries describe different works but share a DOI: "
+                + "; ".join(" and ".join(group) for group in shared_doi[:8])
+                + ". One of the DOIs is probably copied from another entry, unless they are "
+                "chapters of one book cited with the book's DOI.",
+                suggestion="Check each DOI against the work it is listed with.",
+                confidence="medium",
             )
         )
     if near:

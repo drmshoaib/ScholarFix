@@ -310,9 +310,18 @@ def _is_notice(item: dict) -> bool:
     return any(update.get("type") in _UPDATE_WORDS for update in item.get("update-to") or [])
 
 
-def _with_retraction(result: ReferenceResult, item: dict, notices=None) -> ReferenceResult:
-    """Attach retraction information when the record is the cited work."""
+def _with_retraction(
+    result: ReferenceResult, item: dict, notices=None, *, found_by_search: bool = False
+) -> ReferenceResult:
+    """Attach retraction information when the record is the cited work.
+
+    A record reached through the reference's own DOI is the cited work unless
+    its title differs. A record found by searching must agree on title, year
+    and first author, since a same-titled record may be another version.
+    """
     if result.status == MISMATCH and "different work" in result.detail:
+        return result
+    if found_by_search and result.status != CONFIRMED:
         return result
     kind, detail = retraction_status(item, notices)
     if not kind:
@@ -423,7 +432,7 @@ def verify_reference(reference: Reference, fetch: Fetch = http_fetch) -> Referen
         key=lambda pair: -pair[0],
     )
     matches = [
-        _with_retraction(_compare(reference, item, threshold), item, notices)
+        _with_retraction(_compare(reference, item, threshold), item, notices, found_by_search=True)
         for score, item in scored
         if score >= threshold
     ]
