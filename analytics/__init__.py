@@ -74,11 +74,14 @@ NUMERIC_PROPS = frozenset(
         "attempt",
     }
 )
-# Property names that may carry a short token, with the values allowed (None: any token).
-TOKEN_PROPS: dict[str, frozenset[str] | None] = {
+# A check's category label, such as "Journal requirements": at most three words.
+LABEL = "label"
+# Property names that may carry a short token, with the values allowed (None: any single
+# token, LABEL: a category label).
+TOKEN_PROPS: dict[str, frozenset[str] | str | None] = {
     "file_type": frozenset({"pdf", "docx", "tex", "bib", "sample", "other"}),
     "severity": frozenset({"high", "medium", "low"}),
-    "category": None,
+    "category": LABEL,
     "model": None,
     "plan_id": None,
     "currency": None,
@@ -91,6 +94,7 @@ TOKEN_PROPS: dict[str, frozenset[str] | None] = {
 }
 # A token is lower-case letters, digits and _ . - only; no spaces, so no sentences.
 _TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
+_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z-]*( [A-Za-z][A-Za-z-]*){0,2}$")
 _FINDING_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAX_PROPS = 12
 _QUEUE_SIZE = 2000
@@ -129,10 +133,19 @@ def _now() -> str:
 
 
 def _token(value: Any) -> str | None:
+    """A single lower-case token, or ``None`` if the value holds spaces or other characters."""
     if not isinstance(value, str):
         return None
-    value = value.strip().lower().replace(" ", "_")
+    value = value.strip().lower()
     return value if _TOKEN_RE.match(value) else None
+
+
+def _label(value: Any) -> str | None:
+    """A category label of up to three words and 32 characters, as a token."""
+    if not isinstance(value, str) or len(value.strip()) > 32:
+        return None
+    value = value.strip()
+    return value.lower().replace(" ", "_") if _LABEL_RE.match(value) else None
 
 
 def clean_props(props: dict[str, Any]) -> dict[str, Any]:
@@ -149,9 +162,9 @@ def clean_props(props: dict[str, Any]) -> dict[str, Any]:
             elif isinstance(value, float) and math.isfinite(value) and abs(value) < 10**12:
                 clean[key] = round(value, 3)
         elif key in TOKEN_PROPS:
-            token = _token(value)
             allowed = TOKEN_PROPS[key]
-            if token and (allowed is None or token in allowed):
+            token = _label(value) if allowed == LABEL else _token(value)
+            if token and (allowed in (None, LABEL) or token in allowed):
                 clean[key] = token
     return clean
 
@@ -265,7 +278,7 @@ def record_finding_feedback(
         if not isinstance(finding_key, str) or not _FINDING_KEY_RE.match(finding_key):
             LOGGER.warning("Finding feedback with an invalid key was dropped")
             return
-        category_token = _token(category)
+        category_token = _label(category)
         if not category_token or severity not in {"high", "medium", "low"}:
             LOGGER.warning("Finding feedback with an invalid category or severity was dropped")
             return

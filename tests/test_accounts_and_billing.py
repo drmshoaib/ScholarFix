@@ -22,6 +22,7 @@ from billing.stripe_gateway import (
     EXPIRED,
     OPEN,
     PAID,
+    PROCESSING,
     BillingError,
     CheckoutLink,
     CheckoutStatus,
@@ -33,7 +34,7 @@ PLANS = {PLAN.id: PLAN}
 
 
 # The PostgreSQL case runs only against a disposable database named by TEST_DATABASE_URL;
-# its ledger tables are emptied before each test.
+# its tables are emptied before each test.
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "").strip()
 
 
@@ -55,7 +56,10 @@ def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
 
     open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
     with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as connection:
-        connection.execute("TRUNCATE ledger, pending_checkouts")
+        connection.execute(
+            "TRUNCATE ledger, pending_checkouts, accounts, purchases, usage, events, "
+            "finding_feedback"
+        )
     return lambda: open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
 
 
@@ -350,3 +354,89 @@ def test_gateway_formats_prices() -> None:
 
     assert pounds.price_label("price_1") == "9.00 GBP"
     assert yen.price_label("price_2") == "1,500 JPY"
+
+
+# --- purchase records and accounts, on both backends ------------------------------------
+
+
+def test_schema_is_at_the_latest_version(store: AccountStore) -> None:
+    from accounts.migrations import LATEST_VERSION
+
+    assert store.schema_version() == LATEST_VERSION
+    assert store.migrate() == []
+
+
+def test_start_checkout_records_an_open_purchase(store: AccountStore) -> None:
+    start_checkout(store, FakeGateway(), PLAN, "Ada@Example.com", "https://app.example")
+
+    record = store.purchase("cs_new")
+    assert (record.email, record.plan_id, record.words, record.status) == (
+        "ada@example.com", PLAN.id, PLAN.words, "open"
+    )
+
+
+def test_purchase_credit_is_once_only_and_final(store: AccountStore) -> None:
+    store.record_checkout_started("cs_p", "ada@example.com", PLAN.id, PLAN.words)
+
+    assert store.credit_purchase("cs_p", "ada@example.com", PLAN.id, PLAN.words, "P", 900, "gbp")
+    assert not store.credit_purchase("cs_p", "ada@example.com", PLAN.id, PLAN.words, "P")
+    assert store.set_purchase_status("cs_p", "expired") == "credited"
+    assert store.balance("ada@example.com") == PLAN.words
+    assert store.is_credited("cs_p") and not store.is_credited("cs_other")
+
+
+def test_concurrent_purchase_credits_apply_once_on_each_backend(
+    store_factory: Callable[[], AccountStore],
+) -> None:
+    store_factory().record_checkout_started("cs_c", "ada@example.com", PLAN.id, 500)
+    results: list[bool] = []
+    start = threading.Barrier(6)
+
+    def credit() -> None:
+        session = store_factory()
+        start.wait()
+        results.append(session.credit_purchase("cs_c", "ada@example.com", PLAN.id, 500, "P"))
+
+    threads = [threading.Thread(target=credit) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results.count(True) == 1
+    assert store_factory().balance("ada@example.com") == 500
+
+
+def test_delete_account_on_each_backend(store: AccountStore) -> None:
+    store.touch_account("ada@example.com")
+    store.ensure_trial("ada@example.com", 1000)
+    store.record_usage("ada@example.com", 10, "gpt-4o", 20, 30, 40)
+    store.insert_event("sign_in", "hash-ada", None, "{}")
+    store.insert_feedback("k", "clarity", "low", True, "hash-ada", None)
+    store.credit_purchase("cs_kept", "ada@example.com", PLAN.id, PLAN.words, "P", 900, "gbp")
+
+    store.delete_account("ada@example.com", "hash-ada")
+
+    assert store.balance("ada@example.com") == 0
+    assert store.purchase("cs_kept").email == "deleted:hash-ada"
+    for table in ("accounts", "usage", "events", "finding_feedback"):
+        assert store.query(f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+
+def test_settle_keeps_a_checkout_whose_payment_is_still_clearing(store: AccountStore) -> None:
+    store.add_pending_checkout("cs_slow", "ada@example.com", PLAN.id)
+    clearing = CheckoutStatus("cs_slow", PROCESSING, "ada@example.com", PLAN.id)
+
+    assert settle_checkouts(store, FakeGateway({"cs_slow": clearing}), PLANS,
+                            email="ada@example.com") == 0
+    assert store.pending_checkouts("ada@example.com") == ["cs_slow"]
+    assert store.purchase("cs_slow").status == "processing"
+
+
+def test_gateway_treats_a_completed_unpaid_session_as_processing() -> None:
+    clearing = {"payment_status": "unpaid", "status": "complete", "client_reference_id": "a@b.co",
+                "metadata": {"plan_id": "pack_small"}}
+
+    assert StripeGateway("k", client=FakeStripe(clearing)).checkout_status("cs_4").state == (
+        PROCESSING
+    )
