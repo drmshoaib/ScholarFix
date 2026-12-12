@@ -341,6 +341,11 @@ OPENAI_TIMEOUT_SECONDS = _env_float("OPENAI_TIMEOUT_SECONDS", 60.0)
 OPENAI_MAX_RETRIES = _env_int("OPENAI_MAX_RETRIES", 2)
 # Most words one rewrite (one press of "Suggest a rewrite") may send, as a cost guard.
 REWRITE_MAX_WORDS_PER_REQUEST = _env_int("REWRITE_MAX_WORDS_PER_REQUEST", 3000)
+# Rewrite requests an account may make in an hour that end with no words charged (every
+# paragraph failed, was rejected or came back unchanged). They cost the service tokens but
+# the customer nothing, so past this number rewriting waits. Counted from the usage table, so
+# a reload does not reset it. 0 turns the limit off (ACC-7).
+UNCHARGED_REWRITES_PER_HOUR = _env_int("UNCHARGED_REWRITES_PER_HOUR", 10)
 
 # Upload limits (SEC-2). Streamlit refuses uploads over 25 MB (.streamlit/config.toml); these
 # bound what a file may unpack to, and are checked while it is read. Each is generous for a long

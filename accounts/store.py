@@ -760,6 +760,22 @@ class AccountStore:
                  cost_micro_usd, _now()),
             )
 
+    def uncharged_rewrites(self, email: str, within_seconds: int = 3600) -> int:
+        """Rewrites recorded in the last ``within_seconds`` that charged the account nothing.
+
+        Each rewrite request that reached the AI service has one usage row; a row with no words
+        charged is one whose paragraphs all failed, were rejected or came back unchanged.
+        """
+        since = datetime.fromtimestamp(time.time() - within_seconds, timezone.utc)
+        with self._connection() as connection:
+            row = self._execute(
+                connection,
+                "SELECT COUNT(*) FROM usage "
+                "WHERE email = ? AND words_charged = 0 AND created_at >= ?",
+                (normalise_email(email), since.strftime("%Y-%m-%d %H:%M:%S")),
+            ).fetchone()
+        return int(row[0])
+
     def insert_event(
         self, event: str, user_hash: str | None, session_id: str | None, props: str,
         created_at: str | None = None,

@@ -161,6 +161,67 @@ def test_a_rewrite_that_changes_nothing_uses_no_words(harness) -> None:
     assert harness.st.session_state.rewrite_accepted == [False, False, False]
 
 
+@pytest.fixture
+def limited(harness, monkeypatch: pytest.MonkeyPatch):
+    """Two uncharged requests an hour; usage is recorded in the harness's store."""
+    import analytics
+    import config
+
+    monkeypatch.setattr(config, "UNCHARGED_REWRITES_PER_HOUR", 2)
+    analytics.configure(harness.store, "test-salt-for-limits", synchronous=True)
+    yield harness
+    analytics.reset()
+
+
+def rejected(passage, _number):
+    """A reply that changes a number, so every attempt is rejected."""
+    return passage.replace("5 m/s", "6 m/s").replace("first", "1st").replace("third", "3rd")
+
+
+def test_uncharged_requests_are_limited_per_account_per_hour(limited) -> None:
+    """ACC-7: requests that end with nothing charged are limited, and a reload keeps count."""
+    limited.run(rejected)
+    limited.run(lambda passage, _number: passage)  # unchanged: charged nothing either
+    assert limited.store.query(
+        "SELECT words_charged FROM usage WHERE email = ?", (EMAIL,)
+    ) == [(0,), (0,)]
+    balance = limited.store.balance(EMAIL)
+
+    limited.st.session_state.update(rewrite_items=[], rewrite_note="")  # as after a reload
+    client = limited.run(rejected, balance=1)
+
+    assert client.calls == 0
+    kind, text = limited.st.shown[-1]
+    assert kind == "warning" and "paused" in text and "No words have been used" in text
+    assert limited.store.balance(EMAIL) == balance + 1
+    assert limited.store.history(EMAIL, 1)[0].reason == "test credit"  # nothing reserved
+    assert not limited.st.session_state.rewrite_items
+
+
+def test_the_limit_counts_only_this_account_and_the_last_hour(limited) -> None:
+    for email in ("other@example.org", EMAIL):
+        limited.store.record_usage(email, 0, "gpt-4o", 10, 10, 10)
+    with limited.store._connection() as connection:  # one of the two is from yesterday
+        connection.execute(
+            "UPDATE usage SET created_at = '2020-01-01 00:00:00' WHERE email = ?", (EMAIL,)
+        )
+    limited.store.record_usage(EMAIL, 0, "gpt-4o", 10, 10, 10)
+    limited.store.record_usage(EMAIL, 40, "gpt-4o", 10, 10, 10)  # charged: not counted
+
+    client = limited.run(lambda passage, _number: tidy(passage))
+
+    assert client.calls == 3
+    assert limited.store.uncharged_rewrites(EMAIL) == 1
+
+
+def test_charged_requests_are_never_limited(limited) -> None:
+    for _ in range(3):
+        client = limited.run(lambda passage, _number: tidy(passage))
+        assert client.calls == 3
+
+    assert limited.store.uncharged_rewrites(EMAIL) == 0
+
+
 def test_insufficient_credit_sends_nothing(harness) -> None:
     client = harness.run(lambda passage, _number: tidy(passage), balance=10)
 

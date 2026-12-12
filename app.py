@@ -1999,6 +1999,9 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         st.warning("This part has no paragraphs of prose long enough to rewrite.")
         return
 
+    # Read here, not at import, so the limit follows the configuration module.
+    from config import UNCHARGED_REWRITES_PER_HOUR
+
     # The words are reserved before anything is sent, so a rewrite that cannot be paid for
     # costs nothing. The balance is read first only to refuse an obvious shortfall without a
     # write; the reservation is what holds the words. The ledger reason holds counts only:
@@ -2006,6 +2009,17 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
     email = current_email()
     try:
         store = account_store()
+        # Requests that end with nothing charged still cost the service tokens, so an account
+        # may make only so many an hour. The count comes from the usage table and survives a
+        # reload (ACC-7).
+        limit = UNCHARGED_REWRITES_PER_HOUR
+        if limit and store.uncharged_rewrites(email) >= limit:
+            st.warning(
+                f"Rewriting is paused for your account for up to an hour: {limit:,} requests "
+                "in the past hour ended with no words charged, which is the most we allow. "
+                "No words have been used. Please try again later."
+            )
+            return
         balance = store.balance(email)
         if needed > balance:
             raise InsufficientBalance(needed, balance)
