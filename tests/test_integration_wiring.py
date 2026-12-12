@@ -26,6 +26,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 # An absolute path: newer Streamlit resolves a relative one against this file.
 APP_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
 
+import accounts.auth  # noqa: E402
 import accounts.store  # noqa: E402
 import analytics  # noqa: E402
 import app as app_module  # noqa: E402
@@ -478,7 +479,7 @@ def test_account_menu_failure_is_logged_by_type_only(monkeypatch, caplog) -> Non
 
 @pytest.fixture
 def sign_in(monkeypatch):
-    """Capture what start_sign_in stashes and replace st.login."""
+    """Capture what start_sign_in stashes and replace st.login, with sign-in configured."""
     calls = SimpleNamespace(stashed=[], tokens=[], login=0)
     real_stash = handover.stash
 
@@ -494,6 +495,7 @@ def sign_in(monkeypatch):
     monkeypatch.setattr(handover, "stash", spy)
     monkeypatch.setattr(handover, "COOKIE_SETTLE_SECONDS", 0)
     monkeypatch.setattr(st, "login", login)
+    monkeypatch.setattr(accounts.auth, "auth_configured", lambda: True)
     yield calls
     for token in calls.tokens:
         handover.claim(token)
@@ -553,6 +555,48 @@ def test_nothing_is_stashed_without_an_open_document(sign_in) -> None:
     assert not at.exception
     assert sign_in.stashed == []
     assert sign_in.login == 1
+
+
+def toasts(at: AppTest) -> list[str]:
+    return [toast.value for toast in at.toast]
+
+
+def errors(at: AppTest) -> str:
+    return " ".join(str(error.value) for error in at.error)
+
+
+def test_sign_in_without_auth_settings_is_reported_in_a_toast(sign_in, monkeypatch) -> None:
+    monkeypatch.setattr(accounts.auth, "auth_configured", lambda: False)
+    at = start()
+    button(at, "Try the sample paper").click().run()
+
+    button(at, "Sign in").click().run()
+
+    assert not at.exception
+    assert sign_in.login == 0
+    assert sign_in.stashed == []  # nothing to carry across a redirect that cannot happen
+    assert toasts(at) == [app_module.SIGN_IN_UNAVAILABLE]
+    # Not as an inline message in the header, where it pushed the logo and menu out of line.
+    assert app_module.SIGN_IN_UNAVAILABLE not in errors(at)
+
+
+def test_a_failing_sign_in_is_reported_in_a_toast_and_drops_the_stash(
+    sign_in, monkeypatch
+) -> None:
+    def broken_login(*_args, **_kwargs):
+        raise RuntimeError("incomplete [auth] block")
+
+    monkeypatch.setattr(st, "login", broken_login)
+    at = start()
+    button(at, "Try the sample paper").click().run()
+
+    button(at, "Sign in").click().run()
+
+    assert not at.exception
+    assert toasts(at) == [app_module.SIGN_IN_UNAVAILABLE]
+    assert app_module.SIGN_IN_UNAVAILABLE not in errors(at)
+    assert len(sign_in.tokens) == 1
+    assert handover.claim(sign_in.tokens[0]) is None  # already claimed when sign-in failed
 
 
 def test_source_document_is_cleared_with_the_document_and_unused_when_signed_in() -> None:
