@@ -115,6 +115,7 @@ SAMPLE_NAME = "Sample paper"
 JOURNAL_PROFILES_PATH = ASSETS_DIR / "journal_profiles.json"
 BILLING_PLANS_PATH = ASSETS_DIR / "billing_plans.json"
 DEV_EMAIL = "dev@localhost"
+SIGN_IN_UNAVAILABLE = "Sign-in is not available yet. Please try again later."
 LEGAL_DIR = ASSETS_DIR / "legal"
 # Query-parameter value -> (title, Markdown file).
 LEGAL_PAGES = {
@@ -711,12 +712,25 @@ def current_email() -> str | None:
     return identity_email()
 
 
+def sign_in_unavailable() -> None:
+    """Tell the visitor that sign-in cannot start.
+
+    A toast, because the header's Sign in button sits in a narrow column: a message placed
+    there would push the logo and the menu out of line.
+    """
+    st.toast(SIGN_IN_UNAVAILABLE, icon=":material/error:", duration="long")
+
+
 def start_sign_in() -> None:
     """Send the visitor to the sign-in provider, keeping the open manuscript for their return.
 
     The document is held in memory for 15 minutes under a random token that a first-party
     cookie carries across the redirect; ``main`` restores it when the visitor comes back.
     """
+    if not auth_configured():
+        LOGGER.warning("Sign-in is not configured: the Streamlit secrets have no [auth] block")
+        sign_in_unavailable()
+        return
     token = None
     source = st.session_state.get("source_document")
     if not source and st.session_state.get("file_name") == SAMPLE_NAME and SAMPLE_PATH.exists():
@@ -732,7 +746,7 @@ def start_sign_in() -> None:
     except Exception:
         handover.claim(token)  # nobody will come back for it
         LOGGER.exception("Sign-in is not configured")
-        st.error("Sign-in is not available yet. Please try again later.")
+        sign_in_unavailable()
 
 
 def sync_account() -> None:
