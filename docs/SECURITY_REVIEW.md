@@ -16,11 +16,11 @@ Result on this branch: 237 passed, 13 skipped, 37 xfailed in 33 s (baseline 113 
 
 | ID | Severity | Area | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| SEC-1 | High | Slow regular expressions stall every session | Open | 12 strict xfails in tests/test_security_redos.py; owned by manuscripts and rewriting |
-| SEC-2 | High | No size, page or text limits on uploads | Open | 4 strict xfails in tests/test_security_uploads.py; owned by manuscripts |
+| SEC-1 | High | Slow regular expressions stall every session | Fixed (ac8dd49) | All 12 hostile inputs finish in under 0.06 s, and in under 2 s at 3 MB; xfails removed and a 1 MB growth test added. No process-worker backstop |
+| SEC-2 | High | No size, page or text limits on uploads | Fixed (ab3c190) | Word archive, PDF page, page-content, text, LaTeX source and macro limits in config.py (parsers/limits.py); the five SEC-2 tests pass and the app explains each refusal |
 | SEC-3 | High | Overlapping rewrites overspend the balance | Fixed (e2fceb1) | Words reserved under the account lock before the call, unused words released once; test_overlapping_rewrites_cannot_exceed_the_balance passes |
 | SEC-4 | High | `.env.example` turns on development sign-in | Fixed (e29b52c) | `.env.example` sets `false`; DEV_MODE also needs a localhost `APP_BASE_URL`; test_dev_mode_works_only_on_a_localhost_address |
-| SEC-5 | Medium | Crossref calls exceed the public pool limit | Open | Strict xfail in tests/test_security_third_parties.py; owned by manuscripts |
+| SEC-5 | Medium | Crossref calls exceed the public pool limit | Fixed (69ba05b) | Process-wide slots (1 public, 3 polite), paced requests, 429 back-off and five runs per session an hour; the SEC-5 test passes. No result cache, by design; `CROSSREF_MAILTO` still to set |
 | SEC-6 | Medium | Rewrite charge does not follow OpenAI cost | Fixed (c964b4b) | `words_to_charge` is the larger of words and characters / 10; output budget follows the passage; both SEC-6 tests pass |
 | SEC-7 | Medium | Streamlit usage statistics and cookie | Fixed (e29b52c) | `[browser] gatherUsageStats = false`; browser check on the live site still due (owner item 10) |
 | SEC-8 | Medium | Error details shown to visitors | Fixed (e29b52c) | `[client] showErrorDetails = "none"`; database outages handled since the platform merge (QA-2) |
@@ -36,7 +36,7 @@ Result on this branch: 237 passed, 13 skipped, 37 xfailed in 33 s (baseline 113 
 | SEC-18 | Low | Markdown report does not escape content | Accepted | Unchanged; the file is not rendered by the app |
 | SEC-19 | Medium | Unpinned dependencies; audit not yet run | Partly fixed | requirements.txt bounds each package from the tested version to the next major; no lock file, and no audit run (pip-audit not installed) |
 | SEC-20 | Low | Sign-in cookies lack the Secure flag | Open (owner) | No code change possible; serve over HTTPS only and confirm on the live site |
-| SEC-21 | Low | Text after the reference list sent to Crossref | Open | Strict xfail in tests/test_security_third_parties.py; owned by manuscripts |
+| SEC-21 | Low | Text after the reference list sent to Crossref | Fixed (bba4ba7) | The list ends at back matter or the first block that is not a reference, and each entry is cut to 600 characters; the SEC-21 test and nine new cases pass |
 
 The review itself changed no code. The fixes came later, in the workstream merges and in the
 fix pass described below. QA-1 and QA-2 are in docs/QA_TEST_PLAN.md; both are fixed.
@@ -63,6 +63,34 @@ cover the merged design. Migrations 3 (`trial_grants`) and 4 (refund columns on 
 are new, and the Stripe endpoint needs `charge.refunded` added. docs/work/F-security-fixes.md
 records the decisions, the nine test expectations that changed and why, and the owner's
 remaining steps.
+
+### Second fix pass: SEC-1, SEC-2, SEC-5 and SEC-21
+
+Also on 12 December 2026, on `launch/phase1`, after the manuscripts merge. Commits: ac8dd49
+(SEC-1), bba4ba7 (SEC-21), 69ba05b (SEC-5) and ab3c190 (SEC-2). Every strict xfail is now
+retired. Result: 855 passed, 26 skipped (25 PostgreSQL variants, one LibreOffice check), 0
+xfailed, against 5 failed, 770 passed, 26 skipped and 16 xfailed before the pass.
+
+- SEC-1. The two cases the manuscripts merge had already fixed (narrative citations,
+  repeated words) were passing; the other ten were rewritten with bounded or possessive
+  scans, `str.find` for delimiters, one-pass brace matching in `parse_bibtex` and one-pass
+  acronym collection. Each pattern was compared with the old one on random inputs; the only
+  differences are nested `\[` or `\(` openers in rewrite planning and `@type(` entries that
+  contain a line starting with `@`.
+- SEC-2. Limits: 1,000 PDF pages, 2,000,000 characters of text, 100 MB unpacked for a Word
+  file (at most 1,000 parts; any part over 10 MB packed beyond 100 to 1 is refused from its
+  declared size), 10 MB of drawing instructions per PDF page (FlateDecode streams), 5 MB of
+  LaTeX or .bib source and 5,000,000 characters after LaTeX macros. The review's 1 MB
+  threshold for the ratio check refused a legitimate 4,000-paragraph Word thesis, hence
+  10 MB.
+- SEC-5. Results are not cached between sessions, because the privacy notice says nothing
+  from a manuscript outlives its session. The per-session run limit can be reset by opening
+  a new session; the process-wide pacing still holds the total to Crossref's limits.
+- SEC-21. Back-matter headings recognised: appendix, supplementary material,
+  acknowledgements, notes, funding, conflicts of interest, data availability, abbreviations,
+  figure and table captions, and author biographies.
+
+docs/work/G-final-integration.md has the details.
 
 ## Method
 
