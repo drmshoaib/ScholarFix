@@ -373,7 +373,7 @@ def test_repeated_failure_for_the_same_file_does_not_read_it_again(monkeypatch) 
         calls.append(name)
         raise ValueError("unreadable")
 
-    monkeypatch.setattr(app_module, "extract_document", fake_extract)
+    monkeypatch.setattr(app_module, "extract_document_with_quality", fake_extract)
     at = AppTest.from_string(
         """
 import app

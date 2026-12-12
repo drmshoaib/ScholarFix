@@ -307,3 +307,126 @@ def test_a_word_file_with_equations_goes_from_upload_to_export() -> None:
     assert any(text.startswith("[equation]") and not rewritable for text, rewritable in passages)
     assert final_text(items, [True] * len(items)).count("[equation]") == raw.count("[equation]")
     assert generate_tracked_changes_docx("Paper", items, [True] * len(items))
+
+
+# ---------------------------------------------------------------------------
+# Extraction quality and confidence in the report
+# ---------------------------------------------------------------------------
+
+SPACED_LINES = [
+    "A B S T R A C T",
+    "M E T H O D S",
+    "R E S U L T S",
+    "The tidal range sets the rate of mixing along the estuary in every season [1].",
+    "The river flow sets how far the salt reaches upstream in dry summers [2].",
+    "We measured the salinity at twelve stations over two spring-neap cycles.",
+    "Earlier surveys found the same pattern in other estuaries [3].",
+    "References",
+    "[1] Smith, A. Tides in estuaries. Journal of Mixing 3, 2020.",
+    "[2] Jones, B. Salt and rivers. Coastal Letters 4, 2019.",
+]
+
+
+def letter_spaced_pdf() -> bytes:
+    """A PDF whose headings come out letter by letter: read, but rated poor."""
+    fitz = pytest.importorskip("fitz")
+    document = fitz.open()
+    page = document.new_page()
+    for number, line in enumerate(SPACED_LINES):
+        page.insert_text((72, 72 + 16 * number), line, fontsize=10)
+    return document.tobytes()
+
+
+def report_html(at: AppTest) -> str:
+    return " ".join(element.proto.body for element in at.get("html"))
+
+
+def test_a_poorly_read_pdf_shows_the_notice_and_each_findings_confidence() -> None:
+    from feedback.findings import CONFIDENCE_LABELS
+    from tests.test_user_journey import upload
+
+    at = upload("spaced.pdf", letter_spaced_pdf())
+
+    notices = [warning.value for warning in at.warning]
+    notice = next(text for text in notices if "could not be read reliably" in text)
+    assert "came out letter by letter" in notice
+    assert "upload that instead: we read those more reliably than a PDF" in notice
+
+    findings = at.session_state["findings"]
+    lowered = [finding for finding in findings if finding.confidence != "high"]
+    assert lowered  # a poor reading lowers the confidence of the other findings
+    page = report_html(at)
+    assert page.count('class="finding-confidence"') == len(lowered)
+    assert CONFIDENCE_LABELS["low"] in page
+
+
+def test_a_latin1_latex_file_shows_the_fair_notice_without_suggesting_a_pdf_swap() -> None:
+    from tests.test_user_journey import upload
+
+    data = (
+        "Caf\xe9 owners measured the tidal flux at twelve stations in every season [1]. "
+        "The river flow sets how far the salt reaches upstream in dry summers [2].\n\n"
+        "References\n\n[1] Smith, A. Tides. 2020.\n\n[2] Jones, B. Salt. 2019.\n"
+    ).encode("latin-1")
+
+    at = upload("cafe.tex", data)
+
+    notice = next(w.value for w in at.warning if "may not have been read correctly" in w.value)
+    assert "not valid UTF-8" in notice
+    assert "Check the text below before acting on the findings." in notice
+    assert "upload that instead" not in notice
+
+
+def test_a_cleanly_read_file_has_no_notice_and_labels_only_uncertain_findings() -> None:
+    from tests.test_user_journey import open_sample, start
+
+    at = open_sample(start())
+
+    assert not [w for w in at.warning if "read" in w.value and "file" in w.value]
+    findings = at.session_state["findings"]
+    uncertain = [finding for finding in findings if finding.confidence != "high"]
+    assert report_html(at).count('class="finding-confidence"') == len(uncertain)
+
+
+def test_the_findings_receive_the_rating_and_the_integrity_inputs(monkeypatch) -> None:
+    received = {}
+    original = app_module.build_findings
+
+    def recording(*args, **kwargs):
+        received.update(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "build_findings", recording)
+    at = AppTest.from_string(
+        """
+import app
+from pathlib import Path
+app.init_session_state()
+app.load_document("sample.tex", Path("assets/sample_manuscript.tex").read_bytes())
+state = app.st.session_state
+state.quality_after_load = state.extraction_quality
+state.kind_after_load = state.source_kind
+app.reset_document()
+""",
+        default_timeout=TIMEOUT,
+    ).run()
+
+    assert not at.exception
+    assert received["quality"].level in ("good", "fair", "poor")
+    assert received["check_text"] and received["source_kind"] == "tex"
+    assert received["bib_text"] == ""
+    assert at.session_state["quality_after_load"]["source"] == "tex"
+    assert at.session_state["kind_after_load"] == "tex"
+    assert at.session_state["extraction_quality"] is None
+    assert at.session_state["source_kind"] == ""
+
+
+def test_extraction_notice_wording() -> None:
+    assert app_module.extraction_notice(None) == ""
+    assert app_module.extraction_notice({"level": "good", "source": "pdf"}) == ""
+    notice = app_module.extraction_notice(
+        {"level": "fair", "reasons": ["Some characters could not be decoded."], "source": "pdf"}
+    )
+    assert notice.startswith("Parts of the text may not have been read correctly")
+    assert "Some characters could not be decoded." in notice
+    assert "Word or LaTeX file" in notice

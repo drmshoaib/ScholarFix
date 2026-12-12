@@ -12,6 +12,7 @@ TEXT_ON_BACKGROUND = {
     ".upload-note": "#ffffff",
     ".doc-meta": "#f8faff",
     ".finding-location": "#f9fafb",
+    ".finding-confidence": "#ffffff",
     ".tool-status": "#ffffff",
     ".note": "#ffffff",
     "footer": "#f8faff",

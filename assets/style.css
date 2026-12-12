@@ -509,6 +509,13 @@ h2.group-title {
   font-weight: 600;
 }
 
+.finding-confidence {
+  margin-top: 0.2rem;
+  color: #596273;
+  font-size: 0.85rem;
+  font-style: italic;
+}
+
 .finding-detail {
   color: #344054;
   margin-top: 0.35rem;

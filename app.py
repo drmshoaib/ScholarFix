@@ -58,7 +58,13 @@ from config import (
 )
 from feedback.ai_suggestions import RewriteError
 from feedback.citation_checker import analyse_citations, split_reference_list
-from feedback.findings import SEVERITIES, SEVERITY_LABELS, build_findings, count_by_severity
+from feedback.findings import (
+    CONFIDENCE_LABELS,
+    SEVERITIES,
+    SEVERITY_LABELS,
+    build_findings,
+    count_by_severity,
+)
 from feedback.journal_checker import (
     CITATION_STYLES,
     SECTION_PATTERNS,
@@ -87,7 +93,8 @@ from feedback.rewrite import (
     words_needed,
     words_to_charge,
 )
-from parsers import DocumentTooLarge, extract_document
+from parsers import DocumentTooLarge, extract_document_with_quality
+from parsers.quality import ExtractionQuality
 from parsers.text_cleanup import decode_text
 from reports.docx_generator import generate_tracked_changes_docx
 from reports.pdf_generator import generate_clean_rewrite_pdf, generate_report_pdf
@@ -219,6 +226,8 @@ def init_session_state() -> None:
         "finding_feedback": {},
         "raw_text": "",
         "check_text": "",
+        "extraction_quality": None,
+        "source_kind": "",
         "math_issues": [],
         "findings": [],
         "citation_summary": [],
@@ -261,12 +270,17 @@ def refresh_findings() -> None:
         extra.extend(findings)
 
     state.citation_summary = summary
+    stored_quality = state.get("extraction_quality")
     state.findings = build_findings(
         state.raw_text,
         report,
         state.math_issues,
         extra=extra,
         check_abstract_length=not (state.journal_requirements and requirements.abstract_words),
+        quality=ExtractionQuality.from_dict(stored_quality) if stored_quality else None,
+        check_text=state.check_text,
+        source_kind=state.get("source_kind") or None,
+        bib_text=state.bib_text,
     )
 
 
@@ -383,8 +397,10 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     # Outside a running app (bare mode, as in tests) the status container is None.
     with holder.status(f"Reading {md_text(label or name)}", expanded=True) as status:
         st.write("Extracting the text...")
+        document = None
         try:
-            raw_text, check_text = extract_document(name, data)
+            document = extract_document_with_quality(name, data)
+            raw_text, check_text = document.raw_text, document.check_text
         except DocumentTooLarge as exc:
             LOGGER.info("Upload over the %s limit (%s)", exc.kind, Path(name).suffix.lower())
             raw_text = check_text = ""
@@ -423,6 +439,8 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
             st.session_state.file_type = Path(name).suffix.lower().lstrip(".")
             st.session_state.raw_text = raw_text
             st.session_state.check_text = check_text
+            st.session_state.extraction_quality = document.quality.to_dict()
+            st.session_state.source_kind = document.source_kind
             st.session_state.math_issues = check_math_definitions(check_text)
             st.session_state.bib_name = None
             st.session_state.bib_text = ""
@@ -465,6 +483,8 @@ def reset_document() -> None:
     st.session_state.file_name = None
     st.session_state.raw_text = ""
     st.session_state.check_text = ""
+    st.session_state.extraction_quality = None
+    st.session_state.source_kind = ""
     st.session_state.source_document = None
 
 
@@ -963,12 +983,19 @@ def render_nav(active: str | None = None) -> None:
 def sample_report() -> list | None:
     """Findings for the bundled sample paper, or ``None`` if it cannot be checked."""
     try:
-        raw_text, check_text = extract_document(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes())
+        document = extract_document_with_quality(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes())
     except Exception:
         LOGGER.exception("Could not check the sample paper")
         return None
-    report = analyse_citations(check_text, "")
-    return build_findings(raw_text.strip(), report, check_math_definitions(check_text))
+    report = analyse_citations(document.check_text, "")
+    return build_findings(
+        document.raw_text.strip(),
+        report,
+        check_math_definitions(document.check_text),
+        quality=document.quality,
+        check_text=document.check_text,
+        source_kind=document.source_kind,
+    )
 
 
 def try_preview(key: str, findings: list) -> str:
@@ -1410,6 +1437,12 @@ def render_finding(finding) -> None:
         f'<span class="finding-category">{escape(finding.category)}</span></div>',
         f'<div class="finding-title">{escape(finding.title)}</div>',
     ]
+    if finding.confidence != "high":
+        # Written out, not shown by colour alone.
+        parts.append(
+            f'<div class="finding-confidence">{escape(CONFIDENCE_LABELS[finding.confidence])}'
+            "</div>"
+        )
     if finding.detail:
         parts.append(f'<div class="finding-detail">{escape(finding.detail)}</div>')
     for quote in finding.quotes:
@@ -1821,6 +1854,22 @@ def render_checks_overview(open_by_default: bool) -> None:
             st.markdown(f"**{name}** ({status}). {md_text(result)}")
 
 
+def extraction_notice(stored_quality: dict | None) -> str:
+    """What to say when the text was not read cleanly from the file; ``""`` when it was."""
+    if not stored_quality or stored_quality.get("level") == "good":
+        return ""
+    quality = ExtractionQuality.from_dict(stored_quality)
+    if quality.is_good:
+        return ""
+    advice = "Check the text below before acting on the findings."
+    if quality.source == "pdf":
+        advice = (
+            "If you have the Word or LaTeX file, upload that instead: we read those more "
+            "reliably than a PDF. Otherwise, check the text below before acting on the findings."
+        )
+    return " ".join([quality.summary(), *quality.reasons, advice])
+
+
 def render_report_step() -> None:
     """Render the verdict, the optional checks and the prioritised findings."""
     findings = st.session_state.findings
@@ -1859,6 +1908,9 @@ def render_report_step() -> None:
 
     st.html('<h2 class="group-title">Details</h2>')
     render_checks_overview(open_by_default=not findings)
+    notice = extraction_notice(st.session_state.get("extraction_quality"))
+    if notice:
+        st.warning(notice)
     with st.expander("See the text we read from your document"):
         st.caption(
             "The start of the text the checks read (the first 6,000 characters). If it does "
