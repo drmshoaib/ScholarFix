@@ -1,0 +1,23 @@
+Rapid Mixing in a Synthetic Lagoon
+
+Abstract
+Mixing in shallow lagoons is fast¹. Every study and reference here is invented for testing.
+
+Introduction
+Shallow lagoons mix within hours²,³, and wind is the main driver⁴⁻⁶. Earlier estimates used tracer budgets⁷ and salinity profiles⁸,⁹. The lagoon covers 12 km² and the mean current is 0.3 m s⁻¹, with a decay rate of 10⁻³ per second. The fit has R² = 0.91 and the variance σ² is small. Calcium (Ca²⁺) was also measured.
+
+Methods
+Profiles were collected every week¹⁰ and averaged as in previous work¹¹. Results were compared with a model¹².
+
+References
+1. Author, A. Fast mixing. Synth. Lagoon Sci. 1, 1–10 (2001).
+2. Author, B. Hours not days. Synth. Lagoon Sci. 2, 11–20 (2002).
+3. Author, C. Wind and mixing. Synth. Lagoon Sci. 3, 21–30 (2003).
+4. Author, D. Wind forcing. Synth. Lagoon Sci. 4, 31–40 (2004).
+5. Author, E. Wind forcing II. Synth. Lagoon Sci. 5, 41–50 (2005).
+6. Author, F. Wind forcing III. Synth. Lagoon Sci. 6, 51–60 (2006).
+7. Author, G. Tracer budgets. Synth. Lagoon Sci. 7, 61–70 (2007).
+8. Author, H. Salinity profiles. Synth. Lagoon Sci. 8, 71–80 (2008).
+9. Author, I. Salinity profiles II. Synth. Lagoon Sci. 9, 81–90 (2009).
+10. Author, J. Weekly sampling. Synth. Lagoon Sci. 10, 91–100 (2010).
+11. Author, K. Averaging. Synth. Lagoon Sci. 11, 101–110 (2011).

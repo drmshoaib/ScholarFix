@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 _ENTRY_START_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
 _FIELD_NAME_RE = re.compile(r"\s*,?\s*([A-Za-z][\w:\-]*)\s*=\s*")
@@ -53,16 +55,11 @@ class BibEntry:
 
     @property
     def surnames(self) -> list[str]:
-        """Lower-case surnames from the ``author`` field, or ``editor`` if absent."""
-        names = self.fields.get("author") or self.fields.get("editor") or ""
-        surnames = []
-        for name in re.split(r"\s+and\s+", names):
-            name = _plain(name)
-            if not name or name.lower() == "others":
-                continue
-            surname = name.split(",")[0] if "," in name else name.split()[-1]
-            surnames.append(surname.strip().lower())
-        return surnames
+        """Lower-case surnames from the ``author`` field, or ``editor`` if absent.
+
+        LaTeX accents are decoded (``M{\\"u}ller`` gives ``müller``).
+        """
+        return list(_surnames(self.fields.get("author") or self.fields.get("editor") or ""))
 
     def missing_fields(self) -> list[str]:
         """Basic fields this entry lacks."""
@@ -144,6 +141,37 @@ def _plain(value: str) -> str:
     """Remove LaTeX markup from a field value."""
     value = re.sub(r"\\[A-Za-z]+\s*", "", value)
     return re.sub(r"[{}\\'\"`^~]", "", value).strip()
+
+
+def latex_to_unicode(value: str) -> str:
+    """Decode LaTeX accents and drop markup: ``{\\'O} Briain`` gives ``Ó Briain``."""
+    if "\\" not in value:
+        return value.replace("{", "").replace("}", "").strip()
+    try:
+        from pylatexenc.latex2text import LatexNodes2Text
+
+        return " ".join(LatexNodes2Text().latex_to_text(value).split())
+    except Exception:  # malformed markup: fall back to stripping it
+        return _plain(value)
+
+
+def fold_name(name: str) -> str:
+    """Lower-case a name and remove accents, so that Müller matches Muller."""
+    name = unicodedata.normalize("NFKD", name.replace("ß", "ss").replace("ø", "o"))
+    name = name.replace("Ø", "O").replace("ł", "l").replace("Ł", "L")
+    return "".join(char for char in name if not unicodedata.combining(char)).lower().strip()
+
+
+@lru_cache(maxsize=4096)
+def _surnames(names: str) -> tuple[str, ...]:
+    surnames = []
+    for name in re.split(r"\s+and\s+", names):
+        name = latex_to_unicode(name)
+        if not name or name.lower() == "others":
+            continue
+        surname = name.split(",")[0] if "," in name else name.split()[-1]
+        surnames.append(surname.strip().lower())
+    return tuple(surnames)
 
 
 def _closing_index(text: str, start: int) -> int:
@@ -331,14 +359,26 @@ def match_bibliography(cited: Counter[str], bib_text: str) -> BibMatchReport:
 
 
 def find_entry(entries: Iterable[BibEntry], surname: str, year: str) -> BibEntry | None:
-    """Find the entry whose first author and year match an author-year citation."""
-    surname = surname.lower()
+    """Find the entry whose first author and year match an author-year citation.
+
+    Names are compared without accents or case. A name with a particle
+    ("van Dijk") also matches on its last word, because entries differ in
+    where they put the particle.
+    """
+    wanted = fold_name(surname)
+    wanted_last = wanted.split()[-1] if wanted else ""
     year = year[:4]
     fallback = None
     for entry in entries:
-        if entry.year != year or surname not in entry.surnames:
+        if entry.year != year:
             continue
-        if entry.surnames[0] == surname:
+        names = [fold_name(name) for name in entry.surnames]
+        matches = [
+            name == wanted or (name.split() or [""])[-1] == wanted_last for name in names
+        ]
+        if not any(matches):
+            continue
+        if matches[0]:
             return entry
         fallback = fallback or entry
     return fallback
