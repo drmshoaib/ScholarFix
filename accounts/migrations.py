@@ -158,7 +158,27 @@ _ACCOUNTS_PURCHASES_USAGE_ANALYTICS = Migration(
     ),
 )
 
-MIGRATIONS: tuple[Migration, ...] = (_INITIAL, _ACCOUNTS_PURCHASES_USAGE_ANALYTICS)
+_TRIAL_GRANTS = Migration(
+    version=3,
+    name="trial grants",
+    statements=(
+        # One row per person who has had the free trial, keyed by the salted hash of the
+        # email that analytics uses. It holds no email address, and account deletion keeps
+        # it, so deleting an account and signing in again gives no second trial (SEC-11).
+        """
+        CREATE TABLE IF NOT EXISTS trial_grants (
+            email_hash TEXT PRIMARY KEY CHECK (length(email_hash) BETWEEN 1 AND 64),
+            granted_at TEXT NOT NULL
+        )
+        """,
+    ),
+)
+
+MIGRATIONS: tuple[Migration, ...] = (
+    _INITIAL,
+    _ACCOUNTS_PURCHASES_USAGE_ANALYTICS,
+    _TRIAL_GRANTS,
+)
 LATEST_VERSION = MIGRATIONS[-1].version
 
 

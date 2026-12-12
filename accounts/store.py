@@ -307,12 +307,34 @@ class AccountStore:
             )
             return cursor.rowcount == 1
 
-    def ensure_trial(self, email: str, words: int) -> bool:
-        """Grant the free trial allowance once per account."""
+    def ensure_trial(self, email: str, words: int, email_hash: str | None = None) -> bool:
+        """Grant the free trial allowance once per person; returns whether it was granted.
+
+        The ledger reference ``trial:<email>`` stops a second trial for a live account. With
+        ``email_hash`` (the salted hash analytics uses) the grant is also recorded in
+        ``trial_grants``, which account deletion keeps, so an email that has had the trial
+        never gets it again. An account from before that table gets its record here too.
+        """
         if words <= 0:
             return False
         email = normalise_email(email)
-        return self.add_words(email, words, "Free trial", ref=f"trial:{email}")
+        with self._transaction(email) as connection:
+            if email_hash is not None:
+                recorded = self._execute(
+                    connection,
+                    "INSERT INTO trial_grants (email_hash, granted_at) VALUES (?, ?) "
+                    "ON CONFLICT DO NOTHING",
+                    (email_hash, _now()),
+                )
+                if recorded.rowcount != 1:
+                    return False
+            cursor = self._execute(
+                connection,
+                "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (email, words, "Free trial", f"trial:{email}", _now()),
+            )
+            return cursor.rowcount == 1
 
     def charge(self, email: str, words: int, reason: str, ref: str | None = None) -> int:
         """Deduct words and return the new balance. Raises ``InsufficientBalance`` if short.
@@ -422,10 +444,22 @@ class AccountStore:
 
         The ledger, pending checkouts, usage, analytics events and finding feedback go. The
         purchase records are kept for accounting, with the email replaced by
-        ``deleted:<email_hash>``. ``email_hash`` is the salted hash analytics uses.
+        ``deleted:<email_hash>``. ``email_hash`` is the salted hash analytics uses. If the
+        account had the free trial, its ``trial_grants`` record is kept (and made, for an
+        account from before that table), so signing in again gives no second trial.
         """
         email = normalise_email(email)
         with self._transaction(email) as connection:
+            had_trial = self._execute(
+                connection, "SELECT 1 FROM ledger WHERE ref = ?", (f"trial:{email}",)
+            ).fetchone()
+            if had_trial:
+                self._execute(
+                    connection,
+                    "INSERT INTO trial_grants (email_hash, granted_at) VALUES (?, ?) "
+                    "ON CONFLICT DO NOTHING",
+                    (email_hash, _now()),
+                )
             for statement in (
                 "DELETE FROM ledger WHERE email = ?",
                 "DELETE FROM pending_checkouts WHERE email = ?",

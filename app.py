@@ -642,7 +642,7 @@ def sync_account() -> None:
         retry_pending_releases(store)
         if email and st.session_state.get("synced_email") != email:
             new_account = store.touch_account(email)
-            store.ensure_trial(email, FREE_TRIAL_WORDS)
+            store.ensure_trial(email, FREE_TRIAL_WORDS, analytics.user_hash(email))
             st.session_state.synced_email = email
             analytics.track("sign_in", email, new_account=new_account)
     except DatabaseUnavailable:
@@ -822,8 +822,9 @@ def render_account_menu() -> None:
             st.caption(
                 "This deletes your word balance and history, any unfinished payments, and the "
                 "usage and feedback records linked to you. Records of completed purchases are "
-                "kept for accounting, with your email replaced by an anonymous code. Unused "
-                "words are lost. This cannot be undone."
+                "kept for accounting, with your email replaced by an anonymous code, and so is "
+                "a record that this email has had the free trial, so it is not given again. "
+                "Unused words are lost. This cannot be undone."
             )
             confirm = st.text_input("Type DELETE to confirm", key="delete_account_confirm")
             if st.button(

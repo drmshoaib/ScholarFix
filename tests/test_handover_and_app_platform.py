@@ -200,6 +200,23 @@ def test_account_can_be_deleted_after_confirmation(app_test, tmp_path) -> None:
     assert store.query("SELECT COUNT(*) FROM accounts") == [(0,)]
 
 
+def test_a_deleted_account_gets_no_second_trial(app_test, tmp_path) -> None:
+    """SEC-11: deleting the account and coming back gives no new free words."""
+    at = app_test().run()
+    store = open_store(None, tmp_path / "ledger.db")
+    assert store.balance("dev@localhost") == 1000
+
+    at.toggle(key="delete_account_open").set_value(True).run()
+    at.text_input(key="delete_account_confirm").input("delete").run()
+    next(b for b in at.button if b.label == "Delete my account permanently").click().run()
+    at.run()  # the next page: the account is recorded afresh
+
+    assert not at.exception
+    assert store.query("SELECT COUNT(*) FROM accounts") == [(1,)]
+    assert store.balance("dev@localhost") == 0
+    assert store.query("SELECT COUNT(*) FROM trial_grants") == [(1,)]
+
+
 def test_free_checks_keep_working_when_the_database_is_down(app_test, monkeypatch) -> None:
     import accounts.store
 

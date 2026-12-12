@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from accounts.identity import hash_identity
 from accounts.store import AccountStore, InsufficientBalance, open_store
 from billing.plans import Plan, load_plans
 from billing.service import settle_checkouts, start_checkout
@@ -58,7 +59,7 @@ def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
     with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as connection:
         connection.execute(
             "TRUNCATE ledger, pending_checkouts, accounts, purchases, usage, events, "
-            "finding_feedback"
+            "finding_feedback, trial_grants"
         )
     return lambda: open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
 
@@ -463,6 +464,49 @@ def test_concurrent_purchase_credits_apply_once_on_each_backend(
 
     assert results.count(True) == 1
     assert store_factory().balance("ada@example.com") == 500
+
+
+def test_trial_is_not_given_again_after_the_account_is_deleted(store: AccountStore) -> None:
+    """SEC-11: the grant is recorded under the salted hash, which deletion keeps."""
+    ada, bob = hash_identity("ada@example.com", "salt"), hash_identity("bob@example.com", "salt")
+    assert store.ensure_trial("Ada@Example.com", 1000, ada) is True
+    assert store.ensure_trial("ada@example.com", 1000, ada) is False
+
+    store.delete_account("ada@example.com", ada)
+
+    assert store.ensure_trial("ada@example.com", 1000, ada) is False
+    assert store.balance("ada@example.com") == 0
+    assert store.ensure_trial("bob@example.com", 1000, bob) is True
+    rows = store.query("SELECT email_hash FROM trial_grants ORDER BY email_hash")
+    assert sorted(row[0] for row in rows) == sorted([ada, bob])  # codes only, no address
+
+
+def test_trial_given_before_the_grant_record_existed_is_not_given_again(
+    store: AccountStore,
+) -> None:
+    """An account whose trial predates trial_grants gets its record on sign-in or deletion."""
+    ada, bob = hash_identity("ada@example.com", "salt"), hash_identity("bob@example.com", "salt")
+    assert store.ensure_trial("ada@example.com", 1000) is True  # as the older code did
+    assert store.ensure_trial("bob@example.com", 1000) is True
+
+    assert store.ensure_trial("ada@example.com", 1000, ada) is False  # signs in: recorded
+    store.delete_account("ada@example.com", ada)
+    store.delete_account("bob@example.com", bob)  # deleted without signing in again first
+
+    for email, digest in (("ada@example.com", ada), ("bob@example.com", bob)):
+        assert store.ensure_trial(email, 1000, digest) is False
+        assert store.balance(email) == 0
+
+
+def test_deleting_an_account_without_a_trial_leaves_the_trial_available(
+    store: AccountStore,
+) -> None:
+    ada = hash_identity("ada@example.com", "salt")
+    store.touch_account("ada@example.com")
+
+    store.delete_account("ada@example.com", ada)
+
+    assert store.ensure_trial("ada@example.com", 1000, ada) is True
 
 
 def test_delete_account_on_each_backend(store: AccountStore) -> None:

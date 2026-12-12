@@ -43,7 +43,7 @@ LEGACY_SCHEMA = (
     )
     """,
 )
-NEW_TABLES = {"accounts", "purchases", "usage", "events", "finding_feedback"}
+NEW_TABLES = {"accounts", "purchases", "usage", "events", "finding_feedback", "trial_grants"}
 
 
 def tables(path: Path) -> set[str]:

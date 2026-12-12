@@ -10,15 +10,14 @@ evidence for each statement and the matters the owner must confirm. Before launc
    at the time of writing: the accounts, usage, purchases, events and finding-feedback
    tables, account deletion, the sign-in hand-over and its cookie, and Sentry. Check them
    again against the merged code.
-3. Statements that depend on open findings in docs/SECURITY_REVIEW.md:
-   - "Cookies": true only once .streamlit/config.toml sets [browser] gatherUsageStats = false
-     (SEC-7). Until then Streamlit sets a one-year ajs_anonymous_id cookie and sends usage
-     statistics from the visitor's browser to Streamlit.
-   - "Your manuscript": the sentence about the error log and file names changes if SEC-13 is
-     fixed; the sentence about LaTeX headings in the account history goes if SEC-14 is fixed.
+3. Statements that depend on findings in docs/SECURITY_REVIEW.md:
+   - "Cookies" relies on [browser] gatherUsageStats = false in .streamlit/config.toml (SEC-7,
+     fixed). Confirm on the live site that no ajs_anonymous_id cookie is set.
+   - "Your manuscript" describes the log and the account history after SEC-13 and SEC-14.
    - "Reference verification": the sentence about nearby text goes once SEC-21 is fixed.
-   - "How long we keep it": if a record of granted trials is kept after deletion to stop
-     repeat trials (SEC-11), say so there and under "Deleting your account".
+   - The trial record kept after deletion (SEC-11) is described under "How long we keep it"
+     and "Deleting your account". It relies on the legitimate interest in preventing abuse
+     of the free allowance.
 4. "Error reports" applies only if SENTRY_DSN is set in production. Delete that paragraph
    and its line under "Who receives your information" if it is not. If the Stripe webhook
    runs on a host other than Streamlit Community Cloud, add that host to the same list.
@@ -44,7 +43,7 @@ Signing in takes your browser to Google and back, which starts a new session. So
 
 The checks in the report run on our server and do not send your text anywhere. Two optional features send part of it to an outside service, and only when you press the button for them; they are described below.
 
-If a file cannot be read, our error log records its file name, but not its contents. The account history keeps a short description of each rewrite, such as "Rewrite: Introduction". For a LaTeX file this description repeats the section heading you chose, so it can contain words from your headings.
+If a file cannot be read, our error log records the file type and the kind of error, but not the file name or its contents. The account history keeps a short description of each rewrite, such as "Rewrite (350 words)", with no text from your manuscript.
 
 Please do not upload personal data about other people, such as identifiable research participants, unless you are allowed to share it with us and, for rewrites, with OpenAI.
 
@@ -116,12 +115,13 @@ Some of these providers process data outside the UK and the European Economic Ar
 - Manuscript text: only for your browser session, as described above.
 - Account records, the word ledger, usage records, and product statistics and feedback recorded under your code: until you delete your account.
 - Purchase records: kept for accounting and tax purposes after you delete your account, with your email address replaced by the pseudonymous code described above.
+- A record that an email address has had the free trial: kept after you delete your account, as the pseudonymous code described above with the date, so that the trial is given only once.
 - Product statistics recorded under a random session code: kept as statistics, since they cannot be linked to you.
 - Hosting and error logs: for the periods set by those providers.
 
 ## Deleting your account
 
-You can delete your account from the account menu in the app. This deletes your account record, word ledger, usage records, pending payments and the product statistics and feedback recorded under your code. Purchase records are kept as described above, without your email address. Any unused words are lost when the account is deleted.
+You can delete your account from the account menu in the app. This deletes your account record, word ledger, usage records, pending payments and the product statistics and feedback recorded under your code. Purchase records, and the record that the free trial has been given, are kept as described above, without your email address. Any unused words are lost when the account is deleted, and a new account with the same email address does not receive the free trial again.
 
 ## Our legal bases
 

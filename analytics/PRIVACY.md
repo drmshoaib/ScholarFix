@@ -46,5 +46,8 @@ DELETE FROM events WHERE created_at < '2026-01-01 00:00:00';
 DELETE FROM finding_feedback WHERE created_at < '2026-01-01 00:00:00';
 ```
 
-A deleted user who signs in again with the same Google account gets a new account and a new
-free trial, because nothing linking the email to the old account is kept.
+A deleted user who signs in again with the same Google account gets a new, empty account but
+no second free trial. `trial_grants` (migration 3) holds the same pseudonym and the date of
+each trial, and deletion keeps it (SEC-11). It holds no email address. Changing
+`ANALYTICS_SALT` changes every pseudonym, so earlier grants would no longer match; keep the
+salt fixed.
