@@ -41,9 +41,9 @@ jobs:
       PYTHONUNBUFFERED: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -53,11 +53,17 @@ jobs:
             pyproject.toml
 
       - name: Install system packages
+        # The runner image carries third-party apt sources (Microsoft's among them) that
+        # sometimes refuse requests. Only Ubuntu's own archive is needed here, so those
+        # sources are dropped, and the install itself must still succeed.
         run: |
-          sudo apt-get update
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update || echo "apt-get update reported errors; trying the install anyway"
           sudo apt-get install -y --no-install-recommends $(grep -v '^#' packages.txt)
 
       - name: Install Python packages
+        id: install
         # The app's and the webhook service's requirements, and the dev tools in pyproject.toml.
         run: |
           python -m pip install --upgrade pip
@@ -79,7 +85,8 @@ jobs:
           fi
 
       - name: Lint
-        if: always()
+        # Runs even when the tests fail, but only once ruff is installed.
+        if: always() && steps.install.outcome == 'success'
         shell: bash
         run: |
           python -m ruff check $(git ls-files '*.py' | grep -v '^archive/' | grep -v '^scripts/benchmark.py$')
