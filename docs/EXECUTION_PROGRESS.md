@@ -1,6 +1,6 @@
 # Execution progress
 
-Record of the launch-readiness run, 11 to 12 December 2026. Integration branch `launch/phase1`, base `8d99a82` on `main`. At `e4cdcbf` it holds 70 commits since the base. It was pushed to `origin` on 12 December 2026 with the owner's authorisation, and is not merged into `main`.
+Record of the launch-readiness run, 11 to 12 December 2026. Integration branch `launch/phase1`, base `8d99a82` on `main`. At `e4cdcbf` it holds 70 commits since the base. It was pushed to `origin` on 12 December 2026 with the owner's authorisation, and merged into `main` the same day as PR #1 (merge commit `e33df15`).
 
 Every stage is finished. What remains is owner work, listed in `docs/MANUAL_ACTIONS_REQUIRED.md`. Each workstream ran in its own git worktree and branch, and the lead merged them into `launch/phase1` one at a time, running the full suite after each merge. Hashes come from `git log --oneline 8d99a82..HEAD`.
 
@@ -43,7 +43,6 @@ The 63 local skips are 62 PostgreSQL cases and one LibreOffice round trip. In CI
 
 ## Still open
 
-- Merge `launch/phase1` into `main` (the owner).
 - Fill in the legal placeholders; production refuses to start until they are gone (ACC-2).
 - A Stripe test-mode purchase end to end, and the OpenAI quality check on a funded account.
 - Optional: run the PostgreSQL cases against the production provider (Neon or Supabase).

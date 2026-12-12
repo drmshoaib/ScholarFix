@@ -1,6 +1,6 @@
 # Test report
 
-12 December 2026. Branch `launch/phase1`, at commit `e4cdcbf`. The branch is on `origin` and is not merged into `main`. The acceptance-review fixes were merged at `ea72793`; the later commits changed CI and pinned the dependencies.
+12 December 2026. Branch `launch/phase1`, at commit `e4cdcbf`. The branch was merged into `main` on 12 December 2026 as `e33df15` (PR #1), and the CI run on `main` is green. The acceptance-review fixes were merged at `ea72793`; the later commits changed CI and pinned the dependencies.
 
 ## Result
 
@@ -239,4 +239,4 @@ An independent reviewer, who wrote none of the code, examined the branch at `4c2
 - The OpenAI quality check: rewrite rejection rate, real cost per 1,000 words and live quota behaviour.
 - The tracked-changes file opened in Microsoft Word.
 - Real journal PDFs, a screen reader and `pip-audit`.
-- Merging `launch/phase1` into `main` (the owner), the legal `[OWNER: ...]` placeholders, and optionally a PostgreSQL run on the production provider.
+- The legal `[OWNER: ...]` placeholders, and optionally a PostgreSQL run on the production provider.

@@ -1,6 +1,6 @@
 # Implementation report
 
-12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 70 commits, 119 files changed, about 25,000 lines added and 800 removed (`.claude/` excluded). The branch was pushed to `origin` on 12 December 2026; it is not merged into `main`.
+12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 70 commits, 119 files changed, about 25,000 lines added and 800 removed (`.claude/` excluded). The branch was pushed to `origin` on 12 December 2026 and merged into `main` the same day (PR #1, merge commit `e33df15`).
 
 This report records what the launch-readiness work built, why it was built that way, and what behaves differently from before. The starting point is `docs/INITIAL_AUDIT.md`; the sources are the workstream notes in `docs/work/`, `docs/SECURITY_REVIEW.md`, `docs/QA_TEST_PLAN.md` and the code. Test results are in `docs/TEST_REPORT.md`, and the owner's remaining tasks are in `docs/MANUAL_ACTIONS_REQUIRED.md`. The independent review of the finished branch and the fixes that followed it are in `docs/ACCEPTANCE_REVIEW.md` and the section "Acceptance review fixes" below.
 

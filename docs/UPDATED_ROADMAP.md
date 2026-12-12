@@ -57,7 +57,7 @@ Done in code:
 
 Owner actions still open:
 
-- [ ] Merge `launch/phase1` into `main` (pushed to `origin` and green in CI on 12 December 2026)
+- [x] Merge `launch/phase1` into `main` (done on 12 December 2026 as PR #1, merge commit `e33df15`; CI green on `main`)
 - [ ] PostgreSQL host, `DATABASE_URL`, `python scripts/init_db.py`
 - [ ] Google OAuth client and the `[auth]` secrets
 - [ ] Stripe products, Price IDs, webhook host and endpoint, signing secret; one full test-mode purchase and refund, then live mode and one real purchase

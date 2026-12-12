@@ -2,7 +2,7 @@
 
 12 December 2026. Each item carries its state. **Done in code** means built and covered by the test suite (942 passed, 63 skipped locally; 1004 passed, 1 skipped on GitHub Actions; see `docs/TEST_REPORT.md`) and still needs a check against the real service. **Owner action** means only the owner can do it; the steps are in `docs/MANUAL_ACTIONS_REQUIRED.md`. **Not done** means neither code nor owner has done it, and it is either a decision or later work.
 
-Ticked boxes are done in code. Unticked boxes are open. The independent acceptance review (`docs/ACCEPTANCE_REVIEW.md`) found sixteen issues; fifteen are fixed and one is partly fixed (ACC-1). The branch is on `origin` and CI is green with the PostgreSQL cases run. It is not merged into `main`. Before taking money: the merge into `main` (the owner), the legal placeholders, a Stripe test-mode purchase end to end and the OpenAI quality check on a funded account. Each is marked below.
+Ticked boxes are done in code. Unticked boxes are open. The independent acceptance review (`docs/ACCEPTANCE_REVIEW.md`) found sixteen issues; fifteen are fixed and one is partly fixed (ACC-1). The branch was merged into `main` on 12 December 2026 (PR #1, merge commit `e33df15`), and CI is green on `main` with the PostgreSQL cases run. Before taking money: the legal placeholders, a Stripe test-mode purchase end to end and the OpenAI quality check on a funded account. Each is marked below.
 
 ## 1. Technical readiness
 
