@@ -784,6 +784,20 @@ footer {
   }
 }
 
+/* The workspace top bar (no .nav inside) has the name and two buttons. On a phone they do not
+   fit on one line, so the name takes the first line and the buttons share the second (ACC-12). */
+@media (max-width: 420px) {
+  .st-key-topbar:not(:has(.nav)) [data-testid="stHorizontalBlock"] {
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+  }
+
+  .st-key-topbar:not(:has(.nav)) [data-testid="stColumn"]:first-child {
+    flex: 0 0 100% !important;
+    width: 100% !important;
+  }
+}
+
 .stApp:has(.nav) [data-testid="stExpander"] details {
   border-radius: 12px;
   background: #ffffff;

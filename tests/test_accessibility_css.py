@@ -70,3 +70,13 @@ def test_example_cards_show_focus_on_the_card_not_the_invisible_button() -> None
 
 def test_gradient_headline_stays_visible_in_forced_colours() -> None:
     assert "forced-colors: active" in CSS and "CanvasText" in CSS
+
+
+def test_workspace_top_bar_wraps_on_a_phone() -> None:
+    """ACC-12: at 375 px the name takes its own line, so the buttons cannot cover it."""
+    match = re.search(r"@media \(max-width: 420px\)\s*\{(.*?)\n\}\n", CSS, flags=re.DOTALL)
+    assert match, "no rule for narrow phones"
+    block = match.group(1)
+    assert ".st-key-topbar:not(:has(.nav))" in block
+    assert re.search(r"flex-wrap:\s*wrap", block)
+    assert re.search(r"\[data-testid=\"stColumn\"\]:first-child\s*\{[^}]*flex:\s*0 0 100%", block)

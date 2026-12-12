@@ -315,11 +315,12 @@ def upload_problem(kind: str, name: str, detail: int = 0) -> tuple[str, str]:
             "chapter at a time."
         )
     if kind == "too_long":
-        amount = f"about {detail:,} words" if detail else "more text"
-        return "error", (
-            f"{name} holds {amount}, more than we can check in one go. "
-            "Upload one chapter or section at a time."
+        size = (
+            f"holds about {detail:,} words, which is more than we can check in one go"
+            if detail
+            else "is longer than we can check in one go"
         )
+        return "error", f"{name} {size}. Upload one chapter or section at a time."
     if kind == "too_many_pages":
         return "error", (
             f"{name} has {detail:,} pages, and we read up to {MAX_PDF_PAGES:,} at a time. "
@@ -479,13 +480,39 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
 
 
 def reset_document() -> None:
-    """Return to the landing page."""
-    st.session_state.file_name = None
-    st.session_state.raw_text = ""
-    st.session_state.check_text = ""
-    st.session_state.extraction_quality = None
-    st.session_state.source_kind = ""
-    st.session_state.source_document = None
+    """Return to the landing page and drop everything derived from the document."""
+    state = st.session_state
+    for key, value in {
+        "file_name": None,
+        "file_type": "",
+        "source_document": None,
+        "failed_upload": None,
+        "raw_text": "",
+        "check_text": "",
+        "extraction_quality": None,
+        "source_kind": "",
+        "math_issues": [],
+        "findings": [],
+        "citation_summary": [],
+        "finding_feedback": {},
+        "bib_name": None,
+        "bib_text": "",
+        "reference_results": [],
+        "journal_requirements": None,
+        "is_latex": False,
+        "rewrite_items": [],
+        "rewrite_accepted": [],
+        "rewrite_section": "",
+        "rewrite_note": "",
+        "rewrite_run": 0,
+        "last_step": STEPS[0],
+        "open_tool": None,
+    }.items():
+        state[key] = value
+    # Per-report records and the widgets that hold values taken from the document.
+    for key in list(state.keys()):
+        if key in ("step_choice", "feedback_recorded") or key.startswith(("jr_", "decision_")):
+            del state[key]
 
 
 def is_sample() -> bool:
@@ -727,8 +754,8 @@ def sync_account() -> None:
         LOGGER.warning("Account database unavailable; continuing without accounts")
         if outcome == "success":
             st.warning(
-                "Your payment went through, but we cannot update your balance just now. "
-                "The words will be added automatically; please check again in a few minutes."
+                "If your payment went through, we cannot add the words just now. They will be "
+                "added automatically once it is confirmed; please check again in a few minutes."
             )
             st.query_params.clear()
         return
@@ -755,8 +782,8 @@ def sync_account() -> None:
                 f"Payment received: {added:,} words added to your account. If you have a "
                 "manuscript open in another tab, go back to it and press Refresh my balance."
                 if added
-                else "Thank you. Your payment has been received. If the words are not in your "
-                "balance yet, press Refresh my balance in the account menu in a minute."
+                else "Thank you. We are confirming your payment, which can take a minute. If the "
+                "words are not in your balance yet, press Refresh my balance in the account menu."
             )
         elif outcome == "cancelled":
             if gateway and email:

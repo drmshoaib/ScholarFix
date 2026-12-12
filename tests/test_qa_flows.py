@@ -20,6 +20,7 @@ import pytest  # noqa: E402
 import app  # noqa: E402
 import config  # noqa: E402
 from accounts.store import AccountStore  # noqa: E402
+from feedback.reference_checker import Reference, ReferenceResult  # noqa: E402
 
 testing = pytest.importorskip("streamlit.testing.v1")
 
@@ -197,4 +198,60 @@ def test_free_checks_still_work_when_the_database_is_down(app_test, monkeypatch)
     at = app_test().run()
 
     assert not at.exception
+    assert "Find the problems" in html_bodies(at)
+
+
+def test_return_from_stripe_does_not_claim_a_payment_that_was_not_verified(app_test) -> None:
+    """ACC-10: with nothing credited, the message must not say the payment was received."""
+    at = app_test()
+    at.query_params["checkout"] = "success"
+    at.query_params["session_id"] = "cs_test_" + "a" * 24
+    at.run()
+
+    assert not at.exception
+    messages = [element.value for element in at.success]
+    assert messages, "the return page should say something"
+    assert not any("has been received" in message for message in messages)
+    assert any("confirming your payment" in message for message in messages)
+
+
+# Keys that hold something taken from the manuscript or from checks run on it.
+DOCUMENT_KEYS = (
+    "file_name", "file_type", "source_document", "failed_upload", "raw_text", "check_text",
+    "extraction_quality", "source_kind", "math_issues", "findings", "citation_summary",
+    "finding_feedback", "bib_name", "bib_text", "reference_results", "journal_requirements",
+    "rewrite_items", "rewrite_accepted", "rewrite_section", "rewrite_note",
+)  # fmt: skip
+
+
+def test_new_document_clears_everything_derived_from_the_manuscript(app_test) -> None:
+    """ACC-11: no manuscript-derived key keeps content after "New document"."""
+    at = click(app_test().run(), "Try the sample paper")
+    assert at.session_state.findings and at.session_state.citation_summary
+    quoted = at.session_state.raw_text.split(".")[0].strip()
+    assert len(quoted) > 20
+
+    at.session_state["bib_name"] = "mine.bib"
+    at.session_state["bib_text"] = "@article{key, title={Private title}}"
+    reference = Reference(label="[1]", text=quoted, title=quoted)
+    at.session_state["reference_results"] = [ReferenceResult(reference, "confirmed")]
+    at.session_state["journal_requirements"] = {"name": "Custom", "abstract_words": 150}
+    at.session_state["rewrite_section"] = quoted
+    at.session_state["rewrite_note"] = quoted
+    at.session_state["failed_upload"] = (("secret.docx", 10), "too_long", "secret.docx", 0)
+    at.session_state["feedback_recorded"] = {"abc": True}
+    at.session_state["jr_abstract"] = 150
+    at.session_state["decision_1_0"] = "Use the rewrite"
+    at.run()
+    at.session_state["finding_feedback"] = {"abc": True}
+
+    at = click(at, "New document")
+
+    assert not at.exception
+    for key in DOCUMENT_KEYS:
+        assert not at.session_state[key], f"{key} still holds {at.session_state[key]!r}"
+    state = at.session_state.filtered_state
+    for key in ("feedback_recorded", "jr_abstract", "decision_1_0"):
+        assert key not in state
+    assert quoted not in repr(state)
     assert "Find the problems" in html_bodies(at)
