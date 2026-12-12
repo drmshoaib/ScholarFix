@@ -1,24 +1,24 @@
 # Implementation report
 
-12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 48 commits, 109 files changed, about 21,600 lines added and 800 removed. Nothing has been pushed or merged.
+12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 67 commits, 119 files changed, about 25,000 lines added and 800 removed (`.claude/` excluded). Nothing has been pushed or merged.
 
-This report records what the launch-readiness work built, why it was built that way, and what behaves differently from before. The starting point is `docs/INITIAL_AUDIT.md`; the sources are the workstream notes in `docs/work/`, `docs/SECURITY_REVIEW.md`, `docs/QA_TEST_PLAN.md` and the code. Test results are in `docs/TEST_REPORT.md`, and the owner's remaining tasks are in `docs/MANUAL_ACTIONS_REQUIRED.md`.
+This report records what the launch-readiness work built, why it was built that way, and what behaves differently from before. The starting point is `docs/INITIAL_AUDIT.md`; the sources are the workstream notes in `docs/work/`, `docs/SECURITY_REVIEW.md`, `docs/QA_TEST_PLAN.md` and the code. Test results are in `docs/TEST_REPORT.md`, and the owner's remaining tasks are in `docs/MANUAL_ACTIONS_REQUIRED.md`. The independent review of the finished branch and the fixes that followed it are in `docs/ACCEPTANCE_REVIEW.md` and the section "Acceptance review fixes" below.
 
 ## Summary
 
-The audit found ten blocking issues for a paid launch. All ten now have a code answer. Four of them depend on an owner action before they can be called finished, because the code has never run against the real service: PostgreSQL, Stripe, Google sign-in and OpenAI. The suite grew from 113 passed and 12 skipped to 855 passed and 26 skipped. The 26 skips are 25 PostgreSQL variants and one LibreOffice check.
+The audit found ten blocking issues for a paid launch. All ten now have a code answer. Four of them depend on an owner action before they can be called finished, because the code has never run against the real service: PostgreSQL, Stripe, Google sign-in and OpenAI. An independent acceptance review then found sixteen further issues, three of them high. Fourteen are fixed and two are partly fixed (ACC-1 and ACC-3). The suite grew from 113 passed and 12 skipped to 941 passed and 63 skipped. The 63 skips are 62 PostgreSQL variants and one LibreOffice check. A GitHub Actions workflow is written to run the PostgreSQL variants; it has not yet run.
 
 | Audit issue | Answer in code | Still needs |
 | --- | --- | --- |
 | 1. No webhook or reconciliation | `webhook_app.py`, `billing/webhook.py`, `scripts/reconcile_payments.py`, one shared credit path | Deploying the webhook host and a Stripe test purchase |
-| 2. No migrations | `accounts/migrations.py` (four versions), `scripts/init_db.py` | A run against real PostgreSQL |
+| 2. No migrations | `accounts/migrations.py` (five versions), `scripts/init_db.py` | A run against real PostgreSQL |
 | 3. No start-up validation | `config.validate()`, production stop | None |
 | 4. OpenAI without limits | Timeout, retries, quota handling, cost accounting | A funded OpenAI account |
 | 5. No rewrite validation or injection guard | `check_rewrite`, system and user message split, random markers | Measuring rejection rates on real rewrites |
 | 6. PDF extraction | Column-aware reader, quality rating, softened findings | Testing on real journal PDFs |
 | 7. Manuscript lost on sign-in | In-memory, single-use hand-over | A check on Streamlit Community Cloud |
 | 8. No account deletion | Account menu, with purchase records pseudonymised | None |
-| 9. Legal pages were drafts | Rewritten from the app's behaviour; `[OWNER: ...]` placeholders remain | Owner details and a legal review |
+| 9. Legal pages were drafts | Rewritten from the app's behaviour; `[OWNER: ...]` placeholders remain, and production refuses to start while they do | Owner details and a legal review |
 | 10. No analytics, feedback or admin | `analytics/`, finding feedback, `?page=admin` | Real users |
 
 ## Architectural decisions
@@ -41,7 +41,7 @@ The audit found ten blocking issues for a paid launch. All ten now have a code a
 
 ## Platform
 
-**Database.** Four migrations, in `accounts/migrations.py`:
+**Database.** Five migrations, in `accounts/migrations.py`; the schema version is 5:
 
 | Version | Name | Adds |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ The audit found ten blocking issues for a paid launch. All ten now have a code a
 | 2 | accounts, purchases, usage, events and finding feedback | Five tables, indexes and CHECK constraints (positive word counts, three-letter currency, closed set of statuses, "credited" if and only if `credited_at` is set) |
 | 3 | trial grants | `trial_grants`, keyed by the salted email hash (SEC-11) |
 | 4 | purchase payment intents and refunds | `payment_intent`, `refunded_amount`, `refunded_words`, `refunded_at` on `purchases` (SEC-16) |
+| 5 | refunds that arrive before the credit | `refunds_before_credit`, keyed by PaymentIntent (ACC-4) |
 
 `scripts/init_db.py` applies them; `--check` reports pending ones and exits 1 if there are any. The store opens a connection per operation, with `DATABASE_CONNECT_TIMEOUT` (default 5 s). Any connection error becomes `DatabaseUnavailable`, whose message carries no URL or password. After a failure the store refuses for 20 s rather than waiting out the timeout on every rerun. The app then carries on with free checks, says the account cannot be reached, and pauses buying and rewriting (QA-2, fixed).
 
@@ -152,9 +153,47 @@ The workstream walked the visitor's journey and fixed the friction found:
 - **The `requirements_clean.txt` duplicate is gone**, and dependencies have upper bounds.
 - **Twelve existing test expectations changed** (nine in the security fix pass, three in the final integration), each recorded with its reason in `docs/work/F-security-fixes.md` and `docs/work/G-final-integration.md`. None was deleted or weakened to hide a failure.
 
+## Acceptance review fixes
+
+An independent reviewer examined `launch/phase1` at `4c21a8c` (`docs/ACCEPTANCE_REVIEW.md`) and found sixteen issues. They were fixed in separate commits, merged as `ea72793`. The status line under each issue in the review gives the detail; this is the account of what changed.
+
+**Money.**
+
+- *Refund before credit (ACC-4, `e9604e8`).* Stripe keeps a Checkout Session "paid" after a refund, so a refund that arrived before the credit was lost and the payment was credited afterwards. Migration 5 adds `refunds_before_credit`. A refund matching no credited purchase is stored by PaymentIntent, and `credit_purchase` applies it in the transaction that credits, so a late webhook, the buyer's return or reconciliation adds no words for a fully refunded payment. Reconciliation reports such a session as "refunded before credit".
+- *Webhook production checks (ACC-5, `0069f95`).* In production `webhook_app` exits at start-up without `DATABASE_URL` or `STRIPE_WEBHOOK_SECRET` (`config.webhook_problems`, shared with `validate`). The store factory answers 503 and never opens SQLite there, `/health` reports the backend, and the reconciliation script refuses SQLite in production.
+- *Deleted accounts (ACC-8, `1121172`).* A purchase marked credited counts as done even when its account has gone. Only a payment of a deleted account that was never credited is reported.
+- *Payment wording (ACC-10, `cfcc2df`).* The return page says "We are confirming your payment" until a credit is verified.
+- *Admin revenue (ACC-15, `0f96549`).* The admin table shows revenue, refunds in the period and net, for each currency, formatted with Stripe's zero-decimal currencies in mind.
+
+**Rewriting.**
+
+- *Validation (ACC-1, `4a7a8c6`).* `check_rewrite` now rejects a changed or dropped sign, a changed comparison, swapped values of the same unit and a dropped repeat. Numbers of different units may still move past each other, because an existing test requires "In 2020 the flow was 5 m/s" to pass. Partly fixed.
+- *Unchanged passages (ACC-13, `899e65b`).* A passage the model returns unchanged is not charged and is reported as needing no change.
+- *Uncharged requests (ACC-7, `33e911c`).* An account may make `UNCHARGED_REWRITES_PER_HOUR` (default 10, 0 turns it off) rewrite requests an hour that end with no words charged. The count comes from the `usage` table, so a reload does not reset it. No daily token cap or minimum charge was added.
+
+**Launch safety.**
+
+- *Legal placeholders (ACC-2, `c80aaa4`).* `config.legal_placeholder_problems` is a critical start-up problem in production while any `[OWNER:` remains in `assets/legal/*.md` outside editor comments, and a warning in development.
+- *Sentry (ACC-14, `f849bf3`).* The fallback for older SDKs keeps `include_local_variables=False`; an SDK that rejects it is not started.
+
+**Checks and interface.**
+
+- *Uncited references, author-year (ACC-6, `b974bfc`).* An entry whose first author and year match no citation is reported. Sixteen tests, including Gödel, Ł and Á.
+- *New document (ACC-11, `cfcc2df`).* `reset_document` clears every key derived from the manuscript.
+- *Phone layout (ACC-12, `bc25fdd`).* Below 420 px the workspace top bar wraps and keeps the name on its own line.
+- *Over-limit wording (ACC-16, `256f3aa`).* With no word count the message reads "long.tex is longer than we can check in one go."
+
+**Tests (ACC-9, `93c2b8b`).** The money-path tests were strengthened until a broken implementation fails them: the Stripe return is driven through a fake `stripe` module, the overlapping-rewrites test asserts the words charged and the warning, and the race test requires every thread to finish without an exception.
+
+### PostgreSQL isolation fix and CI (ACC-3, `95724ad`)
+
+The reviewer found that nothing had ever run on PostgreSQL. Reading that path again found one dialect fault. The per-account advisory lock (`pg_advisory_xact_lock`) serialises charges correctly only under READ COMMITTED, where each statement after the lock sees what was committed before the lock was granted. The code assumed that level without stating it. Under REPEATABLE READ, which some hosts and roles set as the default, the snapshot dates from the lock request, before the wait, and a charge could miss the one before it. SQLite cannot show this, because `BEGIN IMMEDIATE` locks the whole file. Every PostgreSQL transaction, including the migration one, now begins with `BEGIN ISOLATION LEVEL READ COMMITTED`.
+
+The same commit added `.github/workflows/tests.yml`, which runs the suite and `ruff` on every push and pull request against a `postgres:16` service container, and fails if any PostgreSQL case skips. The webhook tests, the three-path race and new refund races are parametrised over both backends. The workflow has not yet run, so ACC-3 stays partly fixed until it passes.
+
 ## Known limits
 
-- The PostgreSQL code, migrations and advisory locks have run on SQLite only. 25 tests are written for PostgreSQL and skipped here.
+- The PostgreSQL code, migrations and advisory locks have run on SQLite only. 62 tests are written for PostgreSQL and skipped on the development Mac; `.github/workflows/tests.yml` runs them against PostgreSQL 16 on GitHub, but it has not yet run. Production on PostgreSQL 15 or later also needs the database role to hold `CREATE` on schema `public`.
 - No real Stripe payment, Google sign-in or OpenAI rewrite has happened. The rewrite rejection and retry rates in `docs/UNIT_ECONOMICS.md` are assumptions.
 - The hand-over lives in one process's memory.
 - The store opens a connection per operation; over TLS to a hosted database that adds latency to each page view. A pool would help if it shows.
@@ -162,5 +201,6 @@ The workstream walked the visitor's journey and fixed the friction found:
 - `events` and `finding_feedback` are never deleted automatically.
 - No process-level timeout stands behind the regular-expression fixes (SEC-1), and PDF streams with filters other than FlateDecode are not measured before layout (SEC-2).
 - The Crossref run limit is per session, so a visitor can reset it with a new session; the process-wide pacing still holds.
-- Disputes are not handled, and a refund that matches no credited purchase is logged and left for manual adjustment.
-- The README, `docs/QA_TEST_PLAN.md` (its results table dates from an earlier branch) and `docs/EXECUTION_PROGRESS.md` have not been brought up to date by this work; see `docs/TEST_REPORT.md` for current counts.
+- Disputes are not handled. A refund of a payment credited before migration 4, which has no recorded PaymentIntent, is kept but never matched, and is adjusted by hand.
+- Rewrite validation compares numbers of the same unit in order, but numbers of different units may still move past each other (ACC-1, partly fixed). The validation note shown to LaTeX users is not shown to Word and PDF users.
+- The legal pages still hold `[OWNER: ...]` placeholders. Production refuses to start until the owner fills them in.

@@ -26,12 +26,28 @@ Three issues block a paid launch:
 
 Of the six medium issues, ACC-4 and ACC-5 concern money and should be fixed before launch.
 
-| Severity | Count | Issues | Fixed so far |
+| Severity | Count | Issues | Fixed |
 | --- | --- | --- | --- |
 | Critical | 0 | | |
 | High | 3 | ACC-1 to ACC-3 | ACC-2; ACC-1 and ACC-3 in part |
-| Medium | 6 | ACC-4 to ACC-9 | ACC-4, ACC-5, ACC-7, ACC-8, ACC-9 |
-| Low | 7 | ACC-10 to ACC-16 | ACC-13, ACC-14, ACC-15 |
+| Medium | 6 | ACC-4 to ACC-9 | All six |
+| Low | 7 | ACC-10 to ACC-16 | All seven |
+
+## After the fix pass
+
+Each issue below now has a "Status" line, written by the agent that fixed it; the reviewer's findings are unchanged. The fixes were merged as `ea72793`. Fourteen issues are fixed and two are partly fixed. The suite at that commit gives 941 passed and 63 skipped (62 PostgreSQL cases and one LibreOffice case); the numbers in this review are those of `4c21a8c`.
+
+- **ACC-1** is partly fixed. The validator now rejects changed signs, comparisons, same-unit order and dropped repeats. Numbers of different units may still move past each other.
+- **ACC-3** is partly fixed. `.github/workflows/tests.yml` runs the suite against PostgreSQL 16, and a READ COMMITTED isolation fault in the PostgreSQL path is corrected. No PostgreSQL case has yet run on a real server.
+
+Before taking money, four things remain, and only the owner can do them:
+
+1. Push the branch, and see the GitHub Actions `tests` run pass with the PostgreSQL cases executed and not skipped.
+2. Fill in the `[OWNER: ...]` placeholders in the legal pages. Production now refuses to start until they are gone.
+3. Make a Stripe test-mode purchase end to end: the return, the webhook, a closed-tab purchase, a refund and a refund before credit.
+4. Run the OpenAI quality check on a funded account: real rewrites of real papers, the rejection rate and the cost per 1,000 words.
+
+On PostgreSQL 15 and later the database role also needs `CREATE` on schema `public`. The steps are in `docs/MANUAL_ACTIONS_REQUIRED.md`.
 
 ## 2. Answers
 

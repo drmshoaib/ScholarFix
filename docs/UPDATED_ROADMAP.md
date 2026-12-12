@@ -19,7 +19,7 @@ General writing tools such as Grammarly, Writefull, Paperpal and Trinka focus on
 
 ## Where it stands
 
-The product is still ahead of the evidence. It is now built to be sold: no real customer has used it, and none of the outside services (PostgreSQL, Stripe, Google sign-in, OpenAI) has run against the code. The automated suite has 855 passing tests and 26 skipped (25 need a PostgreSQL database and one needs LibreOffice), against 113 and 12 at the start of the work.
+The product is still ahead of the evidence. It is now built to be sold: no real customer has used it, and none of the outside services (PostgreSQL, Stripe, Google sign-in, OpenAI) has run against the code. The automated suite has 941 passing tests and 63 skipped (62 need a PostgreSQL database and one needs LibreOffice), against 113 and 12 at the start of the work. An independent acceptance review of the finished branch found sixteen issues; fourteen are fixed and two are partly fixed (`docs/ACCEPTANCE_REVIEW.md`).
 
 Built since the last roadmap, and covered by tests:
 
@@ -57,7 +57,7 @@ Done in code:
 
 Owner actions still open:
 
-- [ ] Push and merge `launch/phase1`
+- [ ] Push `launch/phase1`, see the GitHub Actions `tests` run pass with the PostgreSQL cases run, and merge
 - [ ] PostgreSQL host, `DATABASE_URL`, `python scripts/init_db.py`
 - [ ] Google OAuth client and the `[auth]` secrets
 - [ ] Stripe products, Price IDs, webhook host and endpoint, signing secret; one full test-mode purchase and refund, then live mode and one real purchase
@@ -65,7 +65,7 @@ Owner actions still open:
 - [ ] `APP_ENV=production`, `APP_BASE_URL`, `ANALYTICS_SALT`, `ADMIN_EMAILS`, `CONTACT_EMAIL`, `CROSSREF_MAILTO`
 - [ ] Fill in the `[OWNER: ...]` placeholders and have the legal pages reviewed
 - [ ] Open the tracked-changes file in Word
-- [ ] Run the 25 skipped PostgreSQL tests against a throwaway database
+- [ ] Optionally run the 62 PostgreSQL tests against a throwaway database on the production provider's version (CI runs them on PostgreSQL 16)
 - [ ] Run `pip-audit`; check the cookies on the live site
 
 Phase 1 is finished when a stranger can sign in, buy a pack, rewrite a section and download the Word file without help, and you have seen the payment arrive through the webhook.

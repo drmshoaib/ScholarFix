@@ -1,11 +1,13 @@
 # Manual actions required
 
-12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
+12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. Four of them hold up taking money: a green CI run with the PostgreSQL cases executed (section 1), the legal placeholders (section 9), a Stripe test-mode purchase end to end (section 7) and the OpenAI quality check (section 5). `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
 
 ## 1. Repository
 
-- [ ] Authorise the push of `launch/phase1` to `origin`, review the diff (48 commits since `8d99a82`) and merge it into `main`. Streamlit Community Cloud deploys from a branch, so nothing below can be tested on the web until this is done. Nothing has been pushed yet.
+- [ ] Authorise the push of `launch/phase1` to `origin`, review the diff (67 commits since `8d99a82`) and merge it into `main`. Streamlit Community Cloud deploys from a branch, so nothing below can be tested on the web until this is done. Nothing has been pushed yet.
   Verify: `git log origin/main --oneline | head -3` shows the merge.
+- [ ] After the push, open the repository's Actions tab and the "tests" run for the branch (`.github/workflows/tests.yml`). It runs the suite against a throwaway PostgreSQL 16 server, and it is the first time the PostgreSQL code runs on a server.
+  Verify: the run is green; the "Tests" step ends with about 1,003 passed and at most one skipped (the LibreOffice round trip, if the runner lacks it); and its log has no line "TEST_DATABASE_URL not set". The step fails by itself if a PostgreSQL case skipped, but read the summary line. If a PostgreSQL case fails, send the log before going further; acceptance issue ACC-3 stays open until this run passes.
 - [ ] Confirm `AGENTS.md` and `.claude/` stay out of the commit (they are untracked, by design).
 
 ## 2. PostgreSQL (Neon or Supabase)
@@ -16,7 +18,8 @@
   DATABASE_URL='postgresql://...' python scripts/init_db.py --check
   DATABASE_URL='postgresql://...' python scripts/init_db.py
   ```
-  Verify: the second command prints "Applied migrations 1 to 5. Schema is at version 5." and a re-run prints "Nothing to do. Schema is at version 5."
+  The schema is at version 5 (`LATEST_VERSION` in `accounts/migrations.py`; version 5 adds `refunds_before_credit`). Verify: the second command prints "Applied migrations 1 to 5. Schema is at version 5." and a re-run prints "Nothing to do. Schema is at version 5."
+- [ ] On PostgreSQL 15 and later, only the database owner may create tables in the `public` schema unless granted. Neon's and Supabase's default roles can. If the role in `DATABASE_URL` is a separate one, run, as the owner: `GRANT CREATE ON SCHEMA public TO <role>;`. Without it `init_db.py` and the app's first start fail with a permission error.
 - [ ] Create a second, throwaway database (a Neon branch will do) for the staging deployment in section 6, and for the PostgreSQL tests in section 11.
 - [ ] Note the provider, region and backup window for the privacy notice, and take a first backup (`docs/DEPLOYMENT_GUIDE.md`, section 8).
 
@@ -45,8 +48,8 @@
 ## 6. Webhook host (Render, Cloud Run or similar)
 
 - [ ] Create a web service from the repository. Build: `pip install -r requirements-webhook.txt`. Start: `uvicorn webhook_app:app --host 0.0.0.0 --port $PORT`. Health check path: `/health`.
-- [ ] Set `DATABASE_URL`, `STRIPE_WEBHOOK_SECRET`, `ANALYTICS_SALT` (the same value as the app), `APP_ENV`, and optionally `SENTRY_DSN`. For the test-mode stage use `APP_ENV=development` and the staging database; for live use `APP_ENV=production`. Production ignores test-mode events, and refuses a test Stripe key.
-  Verify: `https://<webhook-host>/health` returns `{"status": "ok", "database": "ok", "backend": "postgresql", "configured": true}`. With `APP_ENV=production` the service will not start without `DATABASE_URL` and `STRIPE_WEBHOOK_SECRET`; the host's log names the missing setting.
+- [ ] Set `DATABASE_URL`, `STRIPE_WEBHOOK_SECRET`, `ANALYTICS_SALT` (the same value as the app), `APP_ENV`, and optionally `SENTRY_DSN`. For the test-mode stage use `APP_ENV=development` and the staging database; for live use `APP_ENV=production`. Production ignores test-mode events. The service needs no Stripe API key, only the signing secret.
+  Verify: `https://<webhook-host>/health` returns `{"status": "ok", "database": "ok", "backend": "postgresql", "configured": true}`. With `APP_ENV=production` the service refuses to start, and exits with a message naming the setting, if `DATABASE_URL` is missing or is not a PostgreSQL URL, or if `STRIPE_WEBHOOK_SECRET` is missing. It never falls back to a local SQLite file there. If the host shows the service failing at start-up, read its log for that message first. In development it uses SQLite when `DATABASE_URL` is blank.
 
 ## 7. Stripe, test mode first
 
@@ -81,12 +84,13 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 - [ ] `CONTACT_EMAIL`: the support address shown on the legal pages and footer.
 - [ ] `CROSSREF_MAILTO`: a monitored address. It moves reference lookups to Crossref's polite pool (three at a time instead of one). The start-up check does not require it.
 - [ ] `DATABASE_URL`, `STRIPE_*` and `OPENAI_*` from sections 2, 5 and 7.
+- [ ] Optional: `UNCHARGED_REWRITES_PER_HOUR` (default 10; 0 turns it off), the number of rewrite requests an account may make in an hour that end with no words charged.
 - [ ] Optional: `SENTRY_DSN`. Create a Sentry project, uncomment `sentry-sdk` in `requirements.txt` and `requirements-webhook.txt`, and set the DSN in both places. Confirm Sentry's data region and DPA.
   Verify: the app starts without the "configuration" stop page; `https://<app>.streamlit.app/_stcore/health` returns `ok`; the admin page opens for your address and says "This page does not exist" for any other.
 
 ## 9. Legal pages
 
-- [ ] Replace the `[OWNER: ...]` placeholders in `assets/legal/privacy.md`: operator legal name, address, company number, effective date and supervisory authority. In `assets/legal/terms.md`: the same, plus refund policy, liability cap, and governing law and courts. With `APP_ENV=production` the app refuses to start while any page outside its editor comment still holds `[OWNER:`, and names the files; in development it only logs a warning.
+- [ ] Replace the `[OWNER: ...]` placeholders in `assets/legal/privacy.md`: operator legal name, address, company number, effective date and supervisory authority. In `assets/legal/terms.md`: the same, plus refund policy, liability cap, and governing law and courts. This blocks production: with `APP_ENV=production` the app refuses to start while any page outside its editor comment still holds `[OWNER:`, and the stop page names the files. In development it only logs a warning.
 - [ ] Remove the editor comment at the top of each file once the notes in it are settled, and delete the "Error reports" paragraph in the privacy notice if you do not use Sentry.
 - [ ] Update `tests/test_legal_pages.py`: several tests assert that the placeholders are present, as a launch reminder (`test_owner_placeholders_are_marked_and_limited`, `test_terms_leave_refund_liability_and_law_to_the_owner`, `test_privacy_notice_covers_what_the_app_does`). After filling them they should assert that none remain. `test_the_shipped_pages_are_checked` follows the files and needs no change.
 - [ ] Have both pages reviewed by a solicitor. Points they should settle: retention periods for purchase records, `events` and `finding_feedback`; the refund and right-to-cancel wording, including that a refund removes the unspent words of the pack; the ICO data protection fee; an EU representative if you serve EU users without an EU establishment; and your DPAs with OpenAI, Stripe, Google, the database host and Streamlit.
@@ -100,14 +104,13 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 
 ## 11. Tests against real PostgreSQL
 
-- [ ] Push the branch to GitHub and open the Actions tab. The `tests` workflow (`.github/workflows/tests.yml`) runs the whole suite against a throwaway PostgreSQL 16 server.
-  Verify: the run is green, and the "Tests" step's summary lists no skip with "TEST_DATABASE_URL not set" (the step fails if it does). The only expected skip is the LibreOffice round trip. Report any failure; until this first run, the PostgreSQL code had not run on a server.
+- [ ] The CI run in section 1 is the main check. It covers the PostgreSQL 16 service container only.
 - [ ] Optionally, run the PostgreSQL cases against the throwaway database from section 2, which is the provider and version production uses. Install the requirements (`pip install -r requirements.txt -r requirements-webhook.txt pytest httpx`). The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`, `refunds_before_credit`), so never point them at production:
   ```
   TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require' SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs tests/test_accounts_and_billing.py tests/test_webhook_and_reconcile.py tests/test_postgres_dialect.py
   ```
   Verify: no failures and no skips.
-- [ ] The database role in `DATABASE_URL` must be able to create tables. On PostgreSQL 15 and later only the database owner can create tables in the `public` schema unless granted. Neon's and Supabase's default roles can; if you create a separate role, grant it `CREATE` on the schema or the app will not start.
+- [ ] The database role in `DATABASE_URL` needs `CREATE` on schema `public` (section 2). CI uses the superuser of its own throwaway server, so it does not test this.
 
 ## 12. Dependencies and browser checks
 
