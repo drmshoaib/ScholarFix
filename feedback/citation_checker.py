@@ -209,11 +209,12 @@ def fold(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def split_reference_list(text: str) -> tuple[str, str | None]:
-    """Split text into the body and the reference list, if one can be located.
+def split_back_matter(text: str) -> tuple[str, str | None, str]:
+    """Split text into what precedes the reference list, the list, and what follows it.
 
-    Appendices, supplementary material and figure legends that follow the
-    reference list are returned with the body, not the references.
+    What follows is appendices, supplementary material and figure legends
+    placed after the references; it is empty when there are none. Without a
+    recognisable reference list the result is ``(text, None, "")``.
     """
     headings = list(_REFERENCE_HEADING_RE.finditer(text))
     if headings:
@@ -226,12 +227,24 @@ def split_reference_list(text: str) -> tuple[str, str | None]:
                 before, after = text[: match.start()], text[match.start() :]
                 break
         else:
-            return text, None
+            return text, None, ""
 
     end = _AFTER_REFERENCES_RE.search(after)
     if end and after[: end.start()].strip():
-        return before.rstrip() + "\n\n" + after[end.start() :], after[: end.start()]
-    return before, after
+        return before, after[: end.start()], after[end.start() :]
+    return before, after, ""
+
+
+def split_reference_list(text: str) -> tuple[str, str | None]:
+    """Split text into the body and the reference list, if one can be located.
+
+    Appendices, supplementary material and figure legends that follow the
+    reference list are returned with the body, not the references.
+    """
+    before, references, tail = split_back_matter(text)
+    if tail:
+        return before.rstrip() + "\n\n" + tail, references
+    return before, references
 
 
 def reference_entries(reference_list: str) -> list[tuple[str, str]]:
