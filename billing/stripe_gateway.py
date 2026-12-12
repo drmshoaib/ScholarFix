@@ -49,6 +49,7 @@ class CheckoutStatus:
     status: str = field(default="", compare=False)
     amount_total: int | None = field(default=None, compare=False)
     currency: str = field(default="", compare=False)
+    payment_intent: str = field(default="", compare=False)
 
 
 def _get(obj, key: str, default=None):
@@ -102,7 +103,15 @@ def status_from_session(session, session_id: str | None = None) -> CheckoutStatu
         status=status,
         amount_total=amount_total,
         currency=str(_get(session, "currency", "")).lower(),
+        payment_intent=object_id(_get(session, "payment_intent")),
     )
+
+
+def object_id(value) -> str:
+    """The id of a Stripe reference, which is either an id string or an expanded object."""
+    if value is None or isinstance(value, str):
+        return value or ""
+    return str(_get(value, "id", ""))
 
 
 def stripe_key_mode(key: str) -> str:

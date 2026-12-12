@@ -174,10 +174,29 @@ _TRIAL_GRANTS = Migration(
     ),
 )
 
+_REFUNDS = Migration(
+    version=4,
+    name="purchase payment intents and refunds",
+    statements=(
+        # The PaymentIntent links a refunded charge to its purchase. The refund columns hold
+        # the total refunded so far (in the smallest currency unit), the words of the pack
+        # that total covers, and when the last refund was recorded (SEC-16).
+        "ALTER TABLE purchases ADD COLUMN payment_intent TEXT "
+        "CHECK (payment_intent IS NULL OR length(payment_intent) BETWEEN 1 AND 255)",
+        "CREATE INDEX IF NOT EXISTS purchases_payment_intent ON purchases (payment_intent)",
+        "ALTER TABLE purchases ADD COLUMN refunded_amount {bigint} "
+        "CHECK (refunded_amount IS NULL OR refunded_amount >= 0)",
+        "ALTER TABLE purchases ADD COLUMN refunded_words INTEGER "
+        "CHECK (refunded_words IS NULL OR refunded_words >= 0)",
+        "ALTER TABLE purchases ADD COLUMN refunded_at TEXT",
+    ),
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     _INITIAL,
     _ACCOUNTS_PURCHASES_USAGE_ANALYTICS,
     _TRIAL_GRANTS,
+    _REFUNDS,
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

@@ -35,6 +35,7 @@ __all__ = [
     "InsufficientBalance",
     "LedgerEntry",
     "PurchaseRecord",
+    "RefundRecord",
     "Reservation",
     "normalise_email",
     "open_store",
@@ -102,6 +103,19 @@ class PurchaseRecord:
     currency: str | None
     created_at: str
     credited_at: str | None
+    payment_intent: str | None = None
+    refunded_amount: int | None = None
+    refunded_words: int | None = None
+
+
+@dataclass(frozen=True)
+class RefundRecord:
+    """What ``record_refund`` did with one refund notice."""
+
+    session_id: str
+    words_removed: int  # taken from the balance now
+    refunded_words: int  # words of the pack covered by all refunds so far
+    new: bool  # False when the notice repeats or predates one already recorded
 
 
 def _now() -> str:
@@ -535,7 +549,8 @@ class AccountStore:
             row = self._execute(
                 connection,
                 "SELECT stripe_session_id, email, plan_id, words, status, amount_total, "
-                "currency, created_at, credited_at FROM purchases WHERE stripe_session_id = ?",
+                "currency, created_at, credited_at, payment_intent, refunded_amount, "
+                "refunded_words FROM purchases WHERE stripe_session_id = ?",
                 (session_id,),
             ).fetchone()
         return PurchaseRecord(*row) if row else None
@@ -557,12 +572,14 @@ class AccountStore:
         reason: str,
         amount_total: int | None = None,
         currency: str | None = None,
+        payment_intent: str | None = None,
     ) -> bool:
         """Credit a paid checkout once and mark its purchase credited, in one transaction.
 
         Returns whether words were added. The ledger's UNIQUE ref ``stripe:<session id>``
         makes a second credit impossible, whichever path (return, webhook, reconciliation,
-        older code) got there first.
+        older code) got there first. ``payment_intent`` is kept so that a refund of the
+        payment can be matched to the purchase.
         """
         if words <= 0:
             raise ValueError("A credit must be a positive number of words.")
@@ -580,14 +597,16 @@ class AccountStore:
             self._execute(
                 connection,
                 "INSERT INTO purchases (stripe_session_id, email, plan_id, words, amount_total, "
-                "currency, status, created_at, updated_at, credited_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'credited', ?, ?, ?) "
+                "currency, payment_intent, status, created_at, updated_at, credited_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'credited', ?, ?, ?) "
                 "ON CONFLICT (stripe_session_id) DO UPDATE SET status = 'credited', "
                 "credited_at = COALESCE(purchases.credited_at, excluded.credited_at), "
                 "amount_total = COALESCE(excluded.amount_total, purchases.amount_total), "
                 "currency = COALESCE(excluded.currency, purchases.currency), "
+                "payment_intent = COALESCE(purchases.payment_intent, excluded.payment_intent), "
                 "updated_at = excluded.updated_at",
-                (session_id, email, plan_id, words, amount_total, currency, now, now, now),
+                (session_id, email, plan_id, words, amount_total, currency, payment_intent,
+                 now, now, now),
             )
             self._execute(
                 connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
@@ -650,6 +669,75 @@ class AccountStore:
                     connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
                 )
         return row[0] if row else None
+
+    def record_refund(
+        self,
+        payment_intent: str,
+        charge_id: str,
+        amount: int,
+        amount_refunded: int,
+        fully_refunded: bool,
+    ) -> RefundRecord | None:
+        """Record a refund of the purchase paid by ``payment_intent`` and remove its words.
+
+        ``amount_refunded`` is the charge's total refunded so far, so repeated and partial
+        refunds are handled alike: the words covered are the pack's words in proportion to
+        the amount refunded (all of them for a full refund), and only the increase since the
+        last recorded refund is removed. Words already spent are not taken back, so the
+        balance never goes below zero. A repeated or out-of-order notice removes nothing.
+        Returns ``None`` if no credited purchase has this payment.
+        """
+        with self._connection() as connection:
+            row = self._execute(
+                connection,
+                "SELECT stripe_session_id, email FROM purchases "
+                "WHERE payment_intent = ? AND status = 'credited'",
+                (payment_intent,),
+            ).fetchone()
+        if row is None:
+            return None
+        session_id, email = row[0], row[1]
+        now = _now()
+        with self._transaction(email) as connection:
+            words, covered = self._execute(
+                connection,
+                "SELECT words, COALESCE(refunded_words, 0) FROM purchases "
+                "WHERE stripe_session_id = ?",
+                (session_id,),
+            ).fetchone()
+            words, covered = int(words), int(covered)
+            if fully_refunded or amount <= 0 or amount_refunded >= amount:
+                target = words
+            else:
+                target = words * max(amount_refunded, 0) // amount
+            if target <= covered:
+                return RefundRecord(session_id, 0, covered, new=False)
+
+            removed = 0
+            if not email.startswith(DELETED_PREFIX):
+                balance = int(
+                    self._execute(
+                        connection,
+                        "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
+                        (email,),
+                    ).fetchone()[0]
+                )
+                removed = min(target - covered, max(balance, 0))
+            if removed > 0:
+                self._execute(
+                    connection,
+                    "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    (email, -removed, f"Refund: {removed:,} unused words removed",
+                     f"refund:{charge_id}:{amount_refunded}", now),
+                )
+            self._execute(
+                connection,
+                "UPDATE purchases SET refunded_amount = ?, refunded_words = ?, "
+                "refunded_at = ?, updated_at = ? WHERE stripe_session_id = ?",
+                (max(amount_refunded, 0), target, now, now, session_id),
+            )
+        return RefundRecord(session_id, removed, target, new=True)
 
     # -- usage and analytics -----------------------------------------------------------
 

@@ -515,6 +515,22 @@ def test_deleting_an_account_without_a_trial_leaves_the_trial_available(
     assert store.ensure_trial("ada@example.com", 1000, ada) is True
 
 
+def test_refund_removes_unspent_words_once_on_each_backend(store: AccountStore) -> None:
+    """SEC-16: the refund is recorded on the purchase and only unspent words are removed."""
+    store.credit_purchase("cs_r", "ada@example.com", PLAN.id, PLAN.words, "P", 900, "gbp",
+                          payment_intent="pi_r")
+    store.charge("ada@example.com", 4_000, "Rewrite")
+
+    first = store.record_refund("pi_r", "ch_r", 900, 900, True)
+    again = store.record_refund("pi_r", "ch_r", 900, 900, True)
+
+    assert (first.words_removed, first.refunded_words, first.new) == (6_000, 10_000, True)
+    assert (again.words_removed, again.new) == (0, False)
+    assert store.balance("ada@example.com") == 0
+    assert store.purchase("cs_r").refunded_amount == 900
+    assert store.record_refund("pi_other", "ch_x", 900, 900, True) is None
+
+
 def test_delete_account_on_each_backend(store: AccountStore) -> None:
     store.touch_account("ada@example.com")
     store.ensure_trial("ada@example.com", 1000)

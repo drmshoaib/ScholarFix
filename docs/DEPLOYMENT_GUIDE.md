@@ -156,11 +156,12 @@ Do everything in test mode first, then repeat it in live mode.
    refuses a `sk_live_` key unless `APP_ENV=production` and a `sk_test_` key when it is.
 3. Webhook endpoint: under Developers > Webhooks (shown in Workbench as event destinations),
    add an endpoint with the URL `https://<webhook-host>/stripe/webhook`, your account's
-   events, and these four events only:
+   events, and these five events only:
    - `checkout.session.completed`
    - `checkout.session.async_payment_succeeded`
    - `checkout.session.async_payment_failed`
    - `checkout.session.expired`
+   - `charge.refunded`
 4. Signing secret: open the endpoint, reveal the signing secret and put it in
    `STRIPE_WEBHOOK_SECRET` on the webhook host and in the app's secrets (the app does not use
    it, but its start-up check expects it whenever payments are on).
@@ -183,8 +184,18 @@ python scripts/reconcile_payments.py --apply      # credit what is missing
 It needs `STRIPE_SECRET_KEY`, `DATABASE_URL` and `APP_ENV`, and prints session ids, never
 email addresses. Run it after any webhook outage, and weekly as routine.
 
-Refunds are made in the Stripe dashboard. The app does not handle refund events, so a refund
-does not remove the words it bought; adjust the ledger by hand if needed.
+Refunds are made in the Stripe dashboard. The `charge.refunded` event records the refund
+against the purchase (`refunded_amount`, `refunded_words` and `refunded_at` in `purchases`)
+and removes the words it covers from the balance: the whole pack for a full refund, and the
+pack's words in proportion to the amount for a partial one, rounded down. Words already spent
+are not taken back, so the balance never goes below zero, and the ledger shows "Refund: N
+unused words removed". The event carries the total refunded so far, so a repeated, late or
+second partial refund removes only what is new. The purchase is matched by its PaymentIntent,
+which the app records when it credits the payment. A refund that matches no credited purchase
+(for example one credited by a release older than migration 4) is answered with 200 and
+logged as "matches no credited purchase"; adjust that ledger by hand. Disputes
+(`charge.dispute.created`) are not handled: watch for them in the dashboard and adjust the
+ledger by hand if the dispute is lost.
 
 ## 6. Error monitoring
 

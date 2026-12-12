@@ -74,7 +74,7 @@ For each account we keep:
 - your email address, and the dates the account was created and last used;
 - a ledger of your word allowance: the free trial, each word pack bought and the words used by each rewrite, each with its date and a short description;
 - usage records for each rewrite: the words charged, the AI model used, the number of tokens processed and its cost to us;
-- purchase records: the Stripe payment reference, the word pack, the amount and currency paid, the payment status and its dates.
+- purchase records: the Stripe payment references, the word pack, the amount and currency paid, the payment status, any amount refunded and the words it covered, and their dates.
 
 None of these records holds manuscript text, card details or your password.
 

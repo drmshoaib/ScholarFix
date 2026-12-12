@@ -276,7 +276,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
 - Sign-in and Stripe payments are covered by tests with stand-ins; neither has been run against a live provider yet.
-- Refunds are not handled: a refund in Stripe leaves the words in the account. There are no subscriptions or invoices in the app.
+- A refund in Stripe removes the refunded pack's unspent words through the webhook (`charge.refunded`); disputes are not handled. There are no subscriptions or invoices in the app.
 - The default SQLite ledger suits a single server with a persistent disk. Hosts with ephemeral disks, such as Streamlit Community Cloud, need `DATABASE_URL` set to a hosted PostgreSQL database.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
@@ -289,7 +289,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Named-journal profiles maintained from published author guidelines.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.
-- Monthly plans and handling of refunds.
+- Monthly plans and handling of payment disputes.
 - Screenshot gallery from a stabilized hosted deployment.
 - Client workspace model for storing review history and export packs.
 

@@ -6,8 +6,10 @@ timestamp ``t=`` and one or more ``v1=`` signatures. Each is the hex HMAC-SHA256
 the endpoint's signing secret (``whsec_...``), of ``"{t}.{raw body}"``. A request passes if
 any ``v1`` value matches (compared in constant time) and ``t`` is within the tolerance.
 
-Events are handled through ``billing.service.apply_checkout``, the same idempotent path the
-app and the reconciliation script use, so a repeated or late event credits nothing twice.
+Checkout events are handled through ``billing.service.apply_checkout``, the same idempotent
+path the app and the reconciliation script use, so a repeated or late event credits nothing
+twice. ``charge.refunded`` goes to ``billing.service.apply_refund``, which records the refund
+against the purchase and removes the words it covers that are still unspent.
 Status codes: 2xx for handled, duplicate and ignored events; 400 for a bad signature or
 body; 500 when the endpoint is not configured; 503 when the database is unreachable, which
 makes Stripe retry later.
@@ -26,7 +28,7 @@ from typing import Any
 
 from accounts.store import AccountStore, DatabaseUnavailable
 from billing.plans import Plan
-from billing.service import apply_checkout
+from billing.service import apply_checkout, apply_refund
 from billing.stripe_gateway import status_from_session
 
 LOGGER = logging.getLogger(__name__)
@@ -36,7 +38,8 @@ COMPLETED = "checkout.session.completed"
 ASYNC_SUCCEEDED = "checkout.session.async_payment_succeeded"
 ASYNC_FAILED = "checkout.session.async_payment_failed"
 EXPIRED_EVENT = "checkout.session.expired"
-HANDLED_EVENTS = (COMPLETED, ASYNC_SUCCEEDED, ASYNC_FAILED, EXPIRED_EVENT)
+REFUNDED_EVENT = "charge.refunded"
+HANDLED_EVENTS = (COMPLETED, ASYNC_SUCCEEDED, ASYNC_FAILED, EXPIRED_EVENT, REFUNDED_EVENT)
 
 
 class SignatureError(ValueError):
@@ -121,7 +124,14 @@ def handle_event(
             return WebhookResult(200, "ignored: other mode")
 
     data = event.get("data")
-    session = data.get("object") if isinstance(data, Mapping) else None
+    obj = data.get("object") if isinstance(data, Mapping) else None
+    if event_type == REFUNDED_EVENT:
+        if not isinstance(obj, Mapping) or not obj.get("id"):
+            return WebhookResult(400, "no charge in event")
+        refund = apply_refund(store, dict(obj))
+        return WebhookResult(200, refund.outcome)
+
+    session = obj
     if not isinstance(session, Mapping) or not session.get("id"):
         return WebhookResult(400, "no checkout session in event")
 

@@ -22,7 +22,14 @@ import analytics
 from accounts.identity import DELETED_PREFIX, normalise_email
 from accounts.store import AccountStore
 from billing.plans import Plan
-from billing.stripe_gateway import EXPIRED, PAID, PROCESSING, BillingError, CheckoutStatus
+from billing.stripe_gateway import (
+    EXPIRED,
+    PAID,
+    PROCESSING,
+    BillingError,
+    CheckoutStatus,
+    object_id,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -128,6 +135,7 @@ def apply_checkout(
             f"Purchase: {label}",
             amount_total=status.amount_total,
             currency=status.currency or None,
+            payment_intent=status.payment_intent or None,
         )
         if not added:
             return Settlement(session_id, DUPLICATE)
@@ -149,6 +157,58 @@ def apply_checkout(
         store.set_purchase_status(session_id, "processing", **details)
         return Settlement(session_id, WAITING)
     return Settlement(session_id, STILL_OPEN)
+
+
+@dataclass(frozen=True)
+class RefundOutcome:
+    """What happened to one refunded charge."""
+
+    outcome: str  # "refunded", "duplicate" or "unknown payment"
+    words_removed: int = 0
+
+
+REFUNDED = "refunded"
+UNKNOWN_PAYMENT = "unknown payment"
+
+
+def apply_refund(store: AccountStore, charge) -> RefundOutcome:
+    """Record a refunded charge against its purchase and remove the unspent words it bought.
+
+    ``charge`` is the Charge object of a ``charge.refunded`` event. Its ``amount_refunded``
+    is the total refunded so far, so a repeated or late event removes nothing more. Raises
+    ``DatabaseUnavailable`` if the database cannot be reached, so the webhook is retried.
+    """
+    payment_intent = object_id(_field(charge, "payment_intent"))
+    charge_id = str(_field(charge, "id") or "")
+    try:
+        amount = int(_field(charge, "amount") or 0)
+        amount_refunded = int(_field(charge, "amount_refunded") or 0)
+    except (TypeError, ValueError):
+        amount, amount_refunded = 0, 0
+    if not payment_intent or not charge_id or amount_refunded <= 0:
+        return RefundOutcome(UNKNOWN_PAYMENT)
+    record = store.record_refund(
+        payment_intent, charge_id, amount, amount_refunded, _field(charge, "refunded") is True
+    )
+    if record is None:
+        LOGGER.error(
+            "Refund of charge %s matches no credited purchase; adjust the ledger by hand",
+            charge_id,
+        )
+        return RefundOutcome(UNKNOWN_PAYMENT)
+    if not record.new:
+        return RefundOutcome(DUPLICATE)
+    LOGGER.info(
+        "Refund recorded for checkout %s: %d words removed", record.session_id,
+        record.words_removed,
+    )
+    return RefundOutcome(REFUNDED, record.words_removed)
+
+
+def _field(obj, key: str):
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
 
 
 def settle_checkouts(

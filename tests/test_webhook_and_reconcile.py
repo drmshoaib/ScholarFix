@@ -62,6 +62,7 @@ def session(
     email: str | None = EMAIL,
     plan_id: str | None = PLAN.id,
     amount_total: int | None = 900,
+    payment_intent: str | None = None,
 ) -> dict:
     return {
         "id": session_id,
@@ -73,6 +74,25 @@ def session(
         "amount_total": amount_total,
         "currency": "gbp",
         "customer_details": {"email": "typed-on-stripe@example.org"},
+        "payment_intent": payment_intent or f"pi_{session_id}",
+    }
+
+
+def charge(
+    payment_intent: str = "pi_cs_1",
+    amount_refunded: int = 900,
+    amount: int = 900,
+    charge_id: str = "ch_1",
+) -> dict:
+    """A Charge as a ``charge.refunded`` event carries it; amount_refunded is cumulative."""
+    return {
+        "id": charge_id,
+        "object": "charge",
+        "payment_intent": payment_intent,
+        "amount": amount,
+        "amount_refunded": amount_refunded,
+        "refunded": amount_refunded >= amount,
+        "currency": "gbp",
     }
 
 
@@ -251,6 +271,100 @@ def test_sessions_from_other_products_are_ignored(store) -> None:
 
     assert (result.status, result.reason) == (200, "not_ours")
     assert store.query("SELECT COUNT(*) FROM purchases") == [(0,)]
+
+
+# --- refunds (SEC-16) -------------------------------------------------------------------
+
+
+def credited_purchase(store, spent: int = 0) -> None:
+    store.record_checkout_started("cs_1", EMAIL, PLAN.id, PLAN.words)
+    assert post(store, event("checkout.session.completed", session())).reason == CREDITED
+    if spent:
+        store.charge(EMAIL, spent, "Rewrite")
+
+
+def test_the_payment_intent_is_kept_with_the_purchase(store) -> None:
+    credited_purchase(store)
+
+    assert store.purchase("cs_1").payment_intent == "pi_cs_1"
+    expanded = status_from_session({**session(), "payment_intent": {"id": "pi_x", "amount": 9}})
+    assert expanded.payment_intent == "pi_x"
+
+
+def test_full_refund_removes_the_unspent_words_once(store) -> None:
+    credited_purchase(store, spent=2_500)
+    body = event("charge.refunded", charge())
+
+    first = post(store, body)
+    again = post(store, body)
+
+    assert (first.status, first.reason) == (200, "refunded")
+    assert (again.status, again.reason) == (200, DUPLICATE)
+    assert store.balance(EMAIL) == 0  # 7,500 unspent words removed, the 2,500 spent are not
+    assert store.history(EMAIL)[0].reason == "Refund: 7,500 unused words removed"
+    record = store.purchase("cs_1")
+    assert (record.status, record.refunded_amount, record.refunded_words) == (
+        "credited", 900, 10_000
+    )
+
+
+def test_partial_refunds_remove_words_in_proportion(store) -> None:
+    credited_purchase(store)
+    store.add_words(EMAIL, 1_000, "Free trial")
+
+    third = post(store, event("charge.refunded", charge(amount_refunded=300)))
+    assert third.reason == "refunded"
+    assert store.balance(EMAIL) == 11_000 - 3_333  # a third of the pack, rounded down
+
+    rest = post(store, event("charge.refunded", charge(amount_refunded=900)))
+    late = post(store, event("charge.refunded", charge(amount_refunded=300)))  # out of order
+
+    assert rest.reason == "refunded" and late.reason == DUPLICATE
+    assert store.balance(EMAIL) == 1_000
+    assert store.purchase("cs_1").refunded_words == 10_000
+
+
+def test_a_refund_never_takes_the_balance_below_zero(store) -> None:
+    credited_purchase(store, spent=10_000)
+
+    result = post(store, event("charge.refunded", charge()))
+
+    assert result.reason == "refunded"
+    assert store.balance(EMAIL) == 0
+    assert store.history(EMAIL)[0].reason == "Rewrite"  # nothing to remove, no ledger row
+    assert store.purchase("cs_1").refunded_words == 10_000
+
+
+def test_a_refund_for_a_deleted_account_is_recorded_without_a_ledger_entry(store) -> None:
+    credited_purchase(store)
+    store.delete_account(EMAIL, "abc123")
+
+    result = post(store, event("charge.refunded", charge()))
+
+    assert result.reason == "refunded"
+    assert store.query("SELECT COUNT(*) FROM ledger") == [(0,)]
+    assert store.purchase("cs_1").refunded_amount == 900
+
+
+def test_a_refund_of_an_unknown_payment_is_acknowledged_and_changes_nothing(store) -> None:
+    credited_purchase(store)
+
+    unknown = post(store, event("charge.refunded", charge(payment_intent="pi_elsewhere")))
+    no_charge = post(store, event("charge.refunded", {"object": "charge"}))
+
+    assert (unknown.status, unknown.reason) == (200, "unknown payment")
+    assert no_charge.status == 400
+    assert store.balance(EMAIL) == 10_000
+
+
+def test_a_refund_in_the_other_mode_is_ignored(store) -> None:
+    credited_purchase(store)
+
+    result = post(store, event("charge.refunded", charge(), livemode=True),
+                  expected_livemode=False)
+
+    assert result.reason == "ignored: other mode"
+    assert store.balance(EMAIL) == 10_000
 
 
 def test_zero_amount_sessions_need_no_payment_but_unpaid_never_credits(store) -> None:

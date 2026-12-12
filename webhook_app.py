@@ -1,8 +1,9 @@
 """Stripe webhook endpoint, deployed apart from the Streamlit app.
 
 Streamlit cannot receive webhooks, so this small Starlette app does: ``POST /stripe/webhook``
-credits paid Checkout Sessions through the same idempotent path as the app, and
-``GET /health`` reports that the process is up and whether the database answers.
+credits paid Checkout Sessions through the same idempotent path as the app and removes the
+unspent words of refunded ones, and ``GET /health`` reports that the process is up and
+whether the database answers.
 
 Run it with:
 
