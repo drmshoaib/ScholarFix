@@ -14,13 +14,13 @@ Each test is one of three kinds:
 SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q
 ```
 
-Set `TEST_DATABASE_URL` to a throwaway PostgreSQL database to run the 62 PostgreSQL variants of the ledger and webhook tests. GitHub Actions does this on every push (`.github/workflows/tests.yml`, PostgreSQL 16) and fails if any of them skips; that workflow has not yet run, because nothing has been pushed.
+Set `TEST_DATABASE_URL` to a throwaway PostgreSQL database to run the 62 PostgreSQL variants of the ledger and webhook tests. GitHub Actions does this on every push (`.github/workflows/tests.yml`, PostgreSQL 16) and fails if any of them skips. It has run: the third run, at `e4cdcbf`, is green with all 62 PostgreSQL cases passing on PostgreSQL 16 (1004 passed, 1 skipped).
 
 ### Results, 12 December 2026
 
-Branch `launch/phase1` at `ea72793`, Python 3.12.2, Streamlit 1.57.0, macOS.
+Branch `launch/phase1` at `e4cdcbf`, Python 3.12.2, Streamlit 1.57.0, macOS.
 
-**941 passed, 63 skipped, 0 xfailed, 0 failed in 61 s.** The baseline before this work was 113 passed and 12 skipped. The 63 skips are 62 PostgreSQL variants (`TEST_DATABASE_URL` not set) and one LibreOffice round trip. The count at the earlier stages of the run is in docs/TEST_REPORT.md.
+**942 passed, 63 skipped, 0 xfailed, 0 failed in 72 s.** The baseline before this work was 113 passed and 12 skipped. The 63 skips are 62 PostgreSQL variants (`TEST_DATABASE_URL` not set) and one LibreOffice round trip. On GitHub Actions (Ubuntu 24.04, Python 3.12, PostgreSQL 16) the same suite gives 1004 passed and 1 skipped, the LibreOffice round trip. The count at the earlier stages of the run is in docs/TEST_REPORT.md.
 
 The plan was first written against an early branch (237 passed, 13 skipped, 37 xfailed). Since then every xfail has been retired as its finding was fixed (docs/SECURITY_REVIEW.md, "Fix pass"), QA-1 and QA-2 included, and the acceptance review's fixes added tests (docs/ACCEPTANCE_REVIEW.md).
 

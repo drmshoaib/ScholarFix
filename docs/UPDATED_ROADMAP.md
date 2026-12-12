@@ -19,7 +19,7 @@ General writing tools such as Grammarly, Writefull, Paperpal and Trinka focus on
 
 ## Where it stands
 
-The product is still ahead of the evidence. It is now built to be sold: no real customer has used it, and none of the outside services (PostgreSQL, Stripe, Google sign-in, OpenAI) has run against the code. The automated suite has 941 passing tests and 63 skipped (62 need a PostgreSQL database and one needs LibreOffice), against 113 and 12 at the start of the work. An independent acceptance review of the finished branch found sixteen issues; fourteen are fixed and two are partly fixed (`docs/ACCEPTANCE_REVIEW.md`).
+The product is still ahead of the evidence. It is now built to be sold: no real customer has used it, and none of the outside services (Stripe, Google sign-in, OpenAI) has run against the code, and PostgreSQL has run only in CI on version 16, not on the production provider. The automated suite has 942 passing tests and 63 skipped locally (62 need a PostgreSQL database and one needs LibreOffice), against 113 and 12 at the start of the work. On GitHub Actions it gives 1004 passed and 1 skipped, with the PostgreSQL cases run. An independent acceptance review of the finished branch found sixteen issues; fifteen are fixed and one is partly fixed (`docs/ACCEPTANCE_REVIEW.md`).
 
 Built since the last roadmap, and covered by tests:
 
@@ -57,7 +57,7 @@ Done in code:
 
 Owner actions still open:
 
-- [ ] Push `launch/phase1`, see the GitHub Actions `tests` run pass with the PostgreSQL cases run, and merge
+- [ ] Merge `launch/phase1` into `main` (pushed to `origin` and green in CI on 12 December 2026)
 - [ ] PostgreSQL host, `DATABASE_URL`, `python scripts/init_db.py`
 - [ ] Google OAuth client and the `[auth]` secrets
 - [ ] Stripe products, Price IDs, webhook host and endpoint, signing secret; one full test-mode purchase and refund, then live mode and one real purchase

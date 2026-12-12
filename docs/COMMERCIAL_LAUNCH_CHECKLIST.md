@@ -1,16 +1,17 @@
 # Commercial launch checklist
 
-12 December 2026. Each item carries its state. **Done in code** means built and covered by the test suite (941 passed, 63 skipped; see `docs/TEST_REPORT.md`) and still needs a check against the real service. **Owner action** means only the owner can do it; the steps are in `docs/MANUAL_ACTIONS_REQUIRED.md`. **Not done** means neither code nor owner has done it, and it is either a decision or later work.
+12 December 2026. Each item carries its state. **Done in code** means built and covered by the test suite (942 passed, 63 skipped locally; 1004 passed, 1 skipped on GitHub Actions; see `docs/TEST_REPORT.md`) and still needs a check against the real service. **Owner action** means only the owner can do it; the steps are in `docs/MANUAL_ACTIONS_REQUIRED.md`. **Not done** means neither code nor owner has done it, and it is either a decision or later work.
 
-Ticked boxes are done in code. Unticked boxes are open. The independent acceptance review (`docs/ACCEPTANCE_REVIEW.md`) found sixteen issues; fourteen are fixed and two are partly fixed (ACC-1 and ACC-3). Four things stand between the code and taking money: the CI run with PostgreSQL green, the legal placeholders, a Stripe test-mode purchase end to end and the OpenAI quality check. Each is marked below.
+Ticked boxes are done in code. Unticked boxes are open. The independent acceptance review (`docs/ACCEPTANCE_REVIEW.md`) found sixteen issues; fifteen are fixed and one is partly fixed (ACC-1). The branch is on `origin` and CI is green with the PostgreSQL cases run. It is not merged into `main`. Before taking money: the merge into `main` (the owner), the legal placeholders, a Stripe test-mode purchase end to end and the OpenAI quality check on a funded account. Each is marked below.
 
 ## 1. Technical readiness
 
 - [x] Free checks work with no account and no database. **Done in code.**
 - [x] Accounts, a word ledger and a free trial of 1,000 words (once per email, kept through deletion). **Done in code.**
 - [x] Versioned, additive migrations (five so far; the schema is at version 5) and `scripts/init_db.py`. **Done in code.**
-- [x] A GitHub Actions workflow runs the suite and `ruff` against PostgreSQL 16, and fails if a PostgreSQL case skips. A READ COMMITTED isolation fault in the PostgreSQL path is fixed. **Done in code** (ACC-3, partly).
-- [ ] The migrations and the 62 PostgreSQL test variants run on a real PostgreSQL server: push the branch and see the `tests` run pass with no PostgreSQL skip. **Owner action** (section 1 of the manual actions). **Blocks taking money.**
+- [x] A GitHub Actions workflow runs the suite and `ruff` against PostgreSQL 16, and fails if a PostgreSQL case skips. A READ COMMITTED isolation fault in the PostgreSQL path is fixed. **Done** (ACC-3): run 48956803480 at `e4cdcbf` is green.
+- [x] The migrations and the 62 PostgreSQL test variants run on a real PostgreSQL 16 server in CI (1004 passed, 1 skipped, the LibreOffice round trip). **Done** (ACC-3).
+- [ ] The same checks against the production provider (Neon or Supabase). **Owner action, optional** (section 11 of the manual actions).
 - [ ] The database role has `CREATE` on schema `public` (PostgreSQL 15 and later). **Owner action** (section 2).
 - [x] Production start-up stops on missing or unsafe settings and lists them without values, including legal pages that still hold `[OWNER:` placeholders. **Done in code.**
 - [x] The webhook service in production refuses to start without `DATABASE_URL` (PostgreSQL) or `STRIPE_WEBHOOK_SECRET`, and never uses SQLite there. **Done in code** (ACC-5).

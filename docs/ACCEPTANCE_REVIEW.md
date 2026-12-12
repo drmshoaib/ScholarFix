@@ -22,27 +22,27 @@ Three issues block a paid launch:
 
 - **ACC-1.** The rewrite validator accepts a dropped minus sign and swapped numbers. This breaks the brief's rule that results and numbers are never changed.
 - **ACC-2.** The legal pages still carry `[OWNER: ...]` placeholders, and nothing stops them reaching production.
-- **ACC-3.** The PostgreSQL ledger, which production must use, has never been run.
+- **ACC-3.** The PostgreSQL ledger, which production must use, has never been run (since run in CI: see Status).
 
 Of the six medium issues, ACC-4 and ACC-5 concern money and should be fixed before launch.
 
 | Severity | Count | Issues | Fixed |
 | --- | --- | --- | --- |
 | Critical | 0 | | |
-| High | 3 | ACC-1 to ACC-3 | ACC-2; ACC-1 and ACC-3 in part |
+| High | 3 | ACC-1 to ACC-3 | ACC-2 and ACC-3; ACC-1 in part |
 | Medium | 6 | ACC-4 to ACC-9 | All six |
 | Low | 7 | ACC-10 to ACC-16 | All seven |
 
 ## After the fix pass
 
-Each issue below now has a "Status" line, written by the agent that fixed it; the reviewer's findings are unchanged. The fixes were merged as `ea72793`. Fourteen issues are fixed and two are partly fixed. The suite at that commit gives 941 passed and 63 skipped (62 PostgreSQL cases and one LibreOffice case); the numbers in this review are those of `4c21a8c`.
+Each issue below now has a "Status" line, written by the agent that fixed it; the reviewer's findings are unchanged. The fixes were merged as `ea72793`. Fifteen issues are fixed and one (ACC-1) is partly fixed. The branch was pushed on 12 December 2026 and is not merged into `main`. At `e4cdcbf` the suite gives 942 passed and 63 skipped locally (62 PostgreSQL cases and one LibreOffice case), and 1004 passed and 1 skipped on GitHub Actions, run 48956803480, where the PostgreSQL cases ran; the numbers in this review are those of `4c21a8c`.
 
 - **ACC-1** is partly fixed. The validator now rejects changed signs, comparisons, same-unit order and dropped repeats. Numbers of different units may still move past each other.
-- **ACC-3** is partly fixed. `.github/workflows/tests.yml` runs the suite against PostgreSQL 16, and a READ COMMITTED isolation fault in the PostgreSQL path is corrected. No PostgreSQL case has yet run on a real server.
+- **ACC-3** is fixed. `.github/workflows/tests.yml` runs the suite against PostgreSQL 16, and a READ COMMITTED isolation fault in the PostgreSQL path is corrected. All 62 PostgreSQL cases passed on a real PostgreSQL 16 server in CI. They have not run against the production provider (Neon or Supabase), which is an optional owner check.
 
 Before taking money, four things remain, and only the owner can do them:
 
-1. Push the branch, and see the GitHub Actions `tests` run pass with the PostgreSQL cases executed and not skipped.
+1. Merge `launch/phase1` into `main`.
 2. Fill in the `[OWNER: ...]` placeholders in the legal pages. Production now refuses to start until they are gone.
 3. Make a Stripe test-mode purchase end to end: the return, the webhook, a closed-tab purchase, a refund and a refund before credit.
 4. Run the OpenAI quality check on a funded account: real rewrites of real papers, the rejection rate and the cost per 1,000 words.
@@ -165,7 +165,7 @@ Exceptions:
 
 - a payment refunded before it was credited is credited later (ACC-4);
 - the webhook can credit into a different database from the app (ACC-5);
-- none of this has run on PostgreSQL (ACC-3).
+- none of this has run on PostgreSQL (ACC-3; since run in CI: see Status).
 
 ### Can they rewrite academic prose?
 
@@ -268,7 +268,7 @@ I did not follow the guide on a real host. Another agent edited DEPLOYMENT_GUIDE
 | Authentication | Requires external credentials or manual verification | Verified email, cookie-secret and trial rules tested with mocks; only development sign-in was exercised |
 | Account deletion | Implemented and tested with mocks | Real SQLite plus AppTest in development mode (test_account_can_be_deleted_after_confirmation); purchases kept under `deleted:<hash>` (my probe); sign-out after deletion and Google sign-in again not verified |
 | Manuscript hand-over | Requires external credentials or manual verification | Store tested; cookie set, read, claimed once and cleared in a real browser (this review); the `st.login` redirect and the 0.8 s settle time not verified |
-| Database and migrations | Requires external credentials or manual verification | SQLite verified; PostgreSQL never executed (ACC-3) |
+| Database and migrations | Requires external credentials or manual verification | SQLite verified; PostgreSQL never executed (ACC-3; since run in CI: see Status) |
 | Stripe Checkout | Implemented and tested with mocks | The full return path driven with a fake `stripe` module (this review); no real test-mode purchase |
 | Webhook | Implemented and tested with mocks | Signature scheme, idempotency, ordering and mode filter verified with locally signed events; production configuration gap (ACC-5) |
 | Reconciliation | Implemented and tested with mocks | Credits once alongside the other two paths; misreports deleted accounts (ACC-8) and credits refunded payments (ACC-4) |
@@ -351,7 +351,7 @@ The three-path race test has no PostgreSQL variant. Under SQLite, `BEGIN IMMEDIA
 - parametrise tests/test_webhook_and_reconcile.py over both backends;
 - run `scripts/init_db.py --check`, then apply, then open `?page=admin` against that database.
 
-**Status:** Partly fixed in 95724ad. .github/workflows/tests.yml runs the suite with a postgres:16 service and fails if the PostgreSQL cases skip; the webhook tests, the three-path race and new refund races are parametrised over both backends. The review found one dialect bug, now fixed: the locks relied on READ COMMITTED without setting it. The cases have still not run on a real server; the first push runs them.
+**Status:** Fixed in 95724ad and e4cdcbf. .github/workflows/tests.yml runs the suite with a postgres:16 service and fails if the PostgreSQL cases skip; the webhook tests, the three-path race and new refund races are parametrised over both backends. The review found one dialect bug, fixed in 95724ad: the locks relied on READ COMMITTED without setting it. The branch was pushed on 12 December 2026. The first CI run failed on an apt source (4fb90e7) and the second on unpinned dependencies (e4cdcbf pinned them). The third, run 48956803480 at e4cdcbf, is green: 1004 passed, 1 skipped, with all 62 PostgreSQL cases run on PostgreSQL 16. They have not run against the production provider (Neon or Supabase); that remains an optional owner check.
 
 ### ACC-4 (Medium): a refund made before the credit is lost, and the payment is credited later
 
@@ -496,7 +496,7 @@ The same happens on every run whose period covers the purchase. `delete_account`
 
 - **Google sign-in.** No OAuth client or network. This includes the hand-over across a real `st.login` redirect, with its 0.8 s wait for the cookie script, and the cookies' flags on the live site.
 - **Stripe test mode.** No keys or network. Real Checkout, webhook deliveries and retries, `livemode` flags, delayed payment methods, refunds and disputes in the dashboard, and restricted keys were all out of reach.
-- **PostgreSQL.** No server, and psycopg is not installed (ACC-3).
+- **PostgreSQL.** No server, and psycopg is not installed (ACC-3; since run in CI: see Status).
 - **OpenAI.** No calls allowed. Real rewrite quality, how often rewrites are rejected, live 429 and quota behaviour, and the cost figures in UNIT_ECONOMICS.md were not checked.
 - **Crossref.** No calls allowed. Live lookups and retraction notices were not checked, and my own attempt to press "Verify references" with the network blocked failed on a driver error, so that path rests on the suite's mocks.
 - **Microsoft Word and LibreOffice.** Neither is available here. The tracked-changes file was checked as XML only.

@@ -1,17 +1,17 @@
 # Implementation report
 
-12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 67 commits, 119 files changed, about 25,000 lines added and 800 removed (`.claude/` excluded). Nothing has been pushed or merged.
+12 December 2026. Branch `launch/phase1`, from `8d99a82` on `main`: 70 commits, 119 files changed, about 25,000 lines added and 800 removed (`.claude/` excluded). The branch was pushed to `origin` on 12 December 2026; it is not merged into `main`.
 
 This report records what the launch-readiness work built, why it was built that way, and what behaves differently from before. The starting point is `docs/INITIAL_AUDIT.md`; the sources are the workstream notes in `docs/work/`, `docs/SECURITY_REVIEW.md`, `docs/QA_TEST_PLAN.md` and the code. Test results are in `docs/TEST_REPORT.md`, and the owner's remaining tasks are in `docs/MANUAL_ACTIONS_REQUIRED.md`. The independent review of the finished branch and the fixes that followed it are in `docs/ACCEPTANCE_REVIEW.md` and the section "Acceptance review fixes" below.
 
 ## Summary
 
-The audit found ten blocking issues for a paid launch. All ten now have a code answer. Four of them depend on an owner action before they can be called finished, because the code has never run against the real service: PostgreSQL, Stripe, Google sign-in and OpenAI. An independent acceptance review then found sixteen further issues, three of them high. Fourteen are fixed and two are partly fixed (ACC-1 and ACC-3). The suite grew from 113 passed and 12 skipped to 941 passed and 63 skipped. The 63 skips are 62 PostgreSQL variants and one LibreOffice check. A GitHub Actions workflow is written to run the PostgreSQL variants; it has not yet run.
+The audit found ten blocking issues for a paid launch. All ten now have a code answer. Four of them depend on an owner action before they can be called finished, because the code has not run against the real service: Stripe, Google sign-in and OpenAI (PostgreSQL has run in CI, but not on the production provider). An independent acceptance review then found sixteen further issues, three of them high. Fifteen are fixed and one is partly fixed (ACC-1). The suite grew from 113 passed and 12 skipped to 942 passed and 63 skipped locally. The 63 skips are 62 PostgreSQL variants and one LibreOffice check. On GitHub Actions (Ubuntu 24.04, Python 3.12, PostgreSQL 16) run 48956803480 at `e4cdcbf` gave 1004 passed and 1 skipped, with the 62 PostgreSQL variants run on a real server.
 
 | Audit issue | Answer in code | Still needs |
 | --- | --- | --- |
 | 1. No webhook or reconciliation | `webhook_app.py`, `billing/webhook.py`, `scripts/reconcile_payments.py`, one shared credit path | Deploying the webhook host and a Stripe test purchase |
-| 2. No migrations | `accounts/migrations.py` (five versions), `scripts/init_db.py` | A run against real PostgreSQL |
+| 2. No migrations | `accounts/migrations.py` (five versions), `scripts/init_db.py` | A run against the production PostgreSQL provider (optional; CI has run PostgreSQL 16) |
 | 3. No start-up validation | `config.validate()`, production stop | None |
 | 4. OpenAI without limits | Timeout, retries, quota handling, cost accounting | A funded OpenAI account |
 | 5. No rewrite validation or injection guard | `check_rewrite`, system and user message split, random markers | Measuring rejection rates on real rewrites |
@@ -134,7 +134,7 @@ The workstream walked the visitor's journey and fixed the friction found:
 | SEC-15 | Only the account's own pending checkouts are looked up |
 | SEC-16 | Delayed payments wait and are credited; refunds remove unspent words; disputes not handled |
 | SEC-17 | System message, random-tag markers, validation, output cap |
-| SEC-19 | Dependencies bounded; `pip-audit` not yet run |
+| SEC-19 | Dependencies pinned exactly; `pip-audit` not yet run |
 | SEC-21 | Only reference text reaches Crossref |
 
 ## Significant fixes and changed behaviour
@@ -150,7 +150,7 @@ The workstream walked the visitor's journey and fixed the friction found:
 - **Findings from poor extractions are softened** and the file is reported as the problem.
 - **Uploads over the limits are refused** with a message naming the limit.
 - **A file that fails to read is not read again** on every rerun.
-- **The `requirements_clean.txt` duplicate is gone**, and every dependency is pinned to one version. Ranges were tried first, but the first CI run installed Streamlit 1.68 and PyMuPDF 1.28, which the code had never run on, so the pins are now the versions tested locally (and, for stripe, Authlib and psycopg, in CI).
+- **The `requirements_clean.txt` duplicate is gone**, and every dependency is pinned to one version. Ranges were tried first, but the first CI run installed Streamlit 1.68 and PyMuPDF 1.28, which the code had never run on, so every dependency is now pinned exactly to the tested version in `requirements.txt`, `requirements-webhook.txt` and `pyproject.toml`, and a test requires exact pins (`e4cdcbf`).
 - **Twelve existing test expectations changed** (nine in the security fix pass, three in the final integration), each recorded with its reason in `docs/work/F-security-fixes.md` and `docs/work/G-final-integration.md`. None was deleted or weakened to hide a failure.
 
 ## Acceptance review fixes
@@ -189,11 +189,11 @@ An independent reviewer examined `launch/phase1` at `4c21a8c` (`docs/ACCEPTANCE_
 
 The reviewer found that nothing had ever run on PostgreSQL. Reading that path again found one dialect fault. The per-account advisory lock (`pg_advisory_xact_lock`) serialises charges correctly only under READ COMMITTED, where each statement after the lock sees what was committed before the lock was granted. The code assumed that level without stating it. Under REPEATABLE READ, which some hosts and roles set as the default, the snapshot dates from the lock request, before the wait, and a charge could miss the one before it. SQLite cannot show this, because `BEGIN IMMEDIATE` locks the whole file. Every PostgreSQL transaction, including the migration one, now begins with `BEGIN ISOLATION LEVEL READ COMMITTED`.
 
-The same commit added `.github/workflows/tests.yml`, which runs the suite and `ruff` on every push and pull request against a `postgres:16` service container, and fails if any PostgreSQL case skips. The webhook tests, the three-path race and new refund races are parametrised over both backends. The workflow has not yet run, so ACC-3 stays partly fixed until it passes.
+The same commit added `.github/workflows/tests.yml`, which runs the suite and `ruff` on every push and pull request against a `postgres:16` service container, and fails if any PostgreSQL case skips. The webhook tests, the three-path race and new refund races are parametrised over both backends. The workflow has since run three times. The first failed on a 403 from a preinstalled apt source (`4fb90e7`). The second had 40 failures from unpinned Streamlit 1.68.0 and PyMuPDF 1.28.2 (`e4cdcbf` pinned every dependency). The third, run 48956803480 at `e4cdcbf`, is green: 1004 passed, 1 skipped, with all 62 PostgreSQL cases run on PostgreSQL 16. ACC-3 is fixed.
 
 ## Known limits
 
-- The PostgreSQL code, migrations and advisory locks have run on SQLite only. 62 tests are written for PostgreSQL and skipped on the development Mac; `.github/workflows/tests.yml` runs them against PostgreSQL 16 on GitHub, but it has not yet run. Production on PostgreSQL 15 or later also needs the database role to hold `CREATE` on schema `public`.
+- The PostgreSQL code, migrations and advisory locks have run on SQLite locally and on PostgreSQL 16 in CI. They have not run against the production provider (Neon or Supabase), which is an optional owner check. The 62 PostgreSQL tests skip on the development Mac. Production on PostgreSQL 15 or later also needs the database role to hold `CREATE` on schema `public`.
 - No real Stripe payment, Google sign-in or OpenAI rewrite has happened. The rewrite rejection and retry rates in `docs/UNIT_ECONOMICS.md` are assumptions.
 - The hand-over lives in one process's memory.
 - The store opens a connection per operation; over TLS to a hosted database that adds latency to each page view. A pool would help if it shows.

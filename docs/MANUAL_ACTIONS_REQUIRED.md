@@ -1,13 +1,14 @@
 # Manual actions required
 
-12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. Four of them hold up taking money: a green CI run with the PostgreSQL cases executed (section 1), the legal placeholders (section 9), a Stripe test-mode purchase end to end (section 7) and the OpenAI quality check (section 5). `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
+12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. Four of them hold up taking money: the merge of `launch/phase1` into `main` (section 1), the legal placeholders (section 9), a Stripe test-mode purchase end to end (section 7) and the OpenAI quality check (section 5). `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
 
 ## 1. Repository
 
-- [ ] Authorise the push of `launch/phase1` to `origin`, review the diff (67 commits since `8d99a82`) and merge it into `main`. Streamlit Community Cloud deploys from a branch, so nothing below can be tested on the web until this is done. Nothing has been pushed yet.
+- [x] Push `launch/phase1` to `origin`. Done on 12 December 2026 with the owner's authorisation.
+- [ ] Review the diff (70 commits since `8d99a82`) and merge `launch/phase1` into `main`. It is not merged. Streamlit Community Cloud deploys from a branch, so nothing below can be tested on the web until this is done.
   Verify: `git log origin/main --oneline | head -3` shows the merge.
-- [ ] After the push, open the repository's Actions tab and the "tests" run for the branch (`.github/workflows/tests.yml`). It runs the suite against a throwaway PostgreSQL 16 server, and it is the first time the PostgreSQL code runs on a server.
-  Verify: the run is green; the "Tests" step ends with about 1,003 passed and at most one skipped (the LibreOffice round trip, if the runner lacks it); and its log has no line "TEST_DATABASE_URL not set". The step fails by itself if a PostgreSQL case skipped, but read the summary line. If a PostgreSQL case fails, send the log before going further; acceptance issue ACC-3 stays open until this run passes.
+- [x] Verify the "tests" run for the branch (`.github/workflows/tests.yml`). Done: run 48956803480 at `e4cdcbf` is green (https://github.com/drmshoaib/ScholarFix/actions/runs/48956803480), with 1004 passed and 1 skipped (the LibreOffice round trip) and lint passing. All 62 PostgreSQL cases ran against a real PostgreSQL 16 server, so ACC-3 is fixed. Two earlier runs failed and were fixed (`4fb90e7`, `e4cdcbf`); `docs/TEST_REPORT.md` describes them. Re-check the run after the merge into `main`.
+- [ ] Optional: run the PostgreSQL cases against the production provider (Neon or Supabase), as in section 11.
 - [ ] Confirm `AGENTS.md` and `.claude/` stay out of the commit (they are untracked, by design).
 
 ## 2. PostgreSQL (Neon or Supabase)
@@ -104,7 +105,7 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 
 ## 11. Tests against real PostgreSQL
 
-- [ ] The CI run in section 1 is the main check. It covers the PostgreSQL 16 service container only.
+- [x] The CI run in section 1 is green and covers the PostgreSQL 16 service container only.
 - [ ] Optionally, run the PostgreSQL cases against the throwaway database from section 2, which is the provider and version production uses. Install the requirements (`pip install -r requirements.txt -r requirements-webhook.txt pytest httpx`). The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`, `refunds_before_credit`), so never point them at production:
   ```
   TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require' SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs tests/test_accounts_and_billing.py tests/test_webhook_and_reconcile.py tests/test_postgres_dialect.py

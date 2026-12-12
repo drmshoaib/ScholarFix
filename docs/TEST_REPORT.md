@@ -1,28 +1,28 @@
 # Test report
 
-12 December 2026. Branch `launch/phase1`, at commit `ea72793` (the merge of the acceptance-review fixes).
+12 December 2026. Branch `launch/phase1`, at commit `e4cdcbf`. The branch is on `origin` and is not merged into `main`. The acceptance-review fixes were merged at `ea72793`; the later commits changed CI and pinned the dependencies.
 
 ## Result
 
-| | Baseline (`8d99a82`, 11 December) | Before the acceptance fixes (`4c21a8c`) | Now (`ea72793`) |
-| --- | --- | --- | --- |
-| Passed | 113 | 855 | 941 |
-| Skipped | 12 | 26 | 63 |
-| Failed | 0 | 0 | 0 |
-| xfailed | 0 | 0 | 0 |
-| Tests collected | 125 | 881 | 1,004 |
-| Time | 4.9 s | 56.4 s | 61.0 s |
-| Test files | 11 | 40 | 42 |
+| | Baseline (`8d99a82`, 11 December) | Before the acceptance fixes (`4c21a8c`) | Local run (`e4cdcbf`) | GitHub Actions (`e4cdcbf`) |
+| --- | --- | --- | --- | --- |
+| Passed | 113 | 855 | 942 | 1,004 |
+| Skipped | 12 | 26 | 63 | 1 |
+| Failed | 0 | 0 | 0 | 0 |
+| xfailed | 0 | 0 | 0 | 0 |
+| Tests collected | 125 | 881 | 1,005 | 1,005 |
+| Time | 4.9 s | 56.4 s | 72.3 s | not recorded |
+| Test files | 11 | 40 | 42 | 42 |
 
-Command, the same for all three runs apart from `-q -rs`:
+Command, the same for the local runs apart from `-q -rs`:
 
 ```
 SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs
 ```
 
-Final line of the run: `941 passed, 63 skipped in 61.02s`.
+Final line of the local run: `942 passed, 63 skipped in 72.34s`. The earlier run at `ea72793` gave `941 passed, 63 skipped in 61.02s`; the extra test at `e4cdcbf` is the one that requires exact dependency pins. The CI figures are from run 48956803480 on Ubuntu 24.04, Python 3.12 and PostgreSQL 16 (https://github.com/drmshoaib/ScholarFix/actions/runs/48956803480).
 
-The skips rose from 26 to 63 because the webhook and reconciliation tests now run on both backends, and the PostgreSQL variants skip on a machine with no server. The suite has 37 more cases that need PostgreSQL than at `4c21a8c`; with a server they run (see "Continuous integration" below).
+The skips rose from 26 to 63 because the webhook and reconciliation tests now run on both backends, and the PostgreSQL variants skip on a machine with no server. The suite has 37 more cases that need PostgreSQL than at `4c21a8c`; in CI they run against a real server (see "Continuous integration" below).
 
 Lint: the command CI runs passes (`ruff check` over every tracked Python file outside `archive/`, and over `scripts/benchmark.py` with E402 ignored). Plain `ruff check . --exclude .claude,venv,archive` still reports the six E402 errors in `scripts/benchmark.py`, which set `sys.path` before their imports and were present at the baseline. Run without the exclusions, ruff also scans the `.claude/worktrees` copies and reports more.
 
@@ -41,6 +41,8 @@ How the count moved. These figures come from the workstream notes; each ran on i
 | After the second fix pass (before the last two commits) | 770 | 26 | 16 | 5 |
 | After the final integration (`4c21a8c`) | 855 | 26 | 0 | 0 |
 | After the acceptance fixes (`ea72793`) | 941 | 63 | 0 | 0 |
+| Local run at `e4cdcbf` | 942 | 63 | 0 | 0 |
+| GitHub Actions at `e4cdcbf` | 1,004 | 1 | 0 | 0 |
 
 No test was deleted or skipped to reach the final figure. Two tests were rewritten in the acceptance fixes so that they fail when the money path fails (ACC-9); they keep their names. The strict xfail tests written by the security and QA review (37 at their peak) each named a finding; as each finding was fixed the marker was removed, and the tests now pass. Twelve existing test expectations changed, each for a stated reason (`docs/work/F-security-fixes.md`, `docs/work/G-final-integration.md`).
 
@@ -54,7 +56,7 @@ No test was deleted or skipped to reach the final figure. Two tests were rewritt
 | OpenAI SDK | 1.88.0 |
 | Installed and used | PyMuPDF, pylatexenc, python-docx, reportlab, Starlette, httpx, python-dotenv |
 | Not installed | `psycopg`, `stripe`, `Authlib`, `sentry_sdk`, `pip-audit` |
-| PostgreSQL server | None locally (no `postgres`, `psql`, Docker or Postgres.app). GitHub Actions supplies PostgreSQL 16; see "Continuous integration" |
+| PostgreSQL server | None locally (no `postgres`, `psql`, Docker or Postgres.app). GitHub Actions supplies PostgreSQL 16, where all 62 cases have run; see "Continuous integration" |
 | LibreOffice | Not installed |
 | Microsoft Word | Present on the machine; not used |
 | Secrets | No provider key was read or used by the suite |
@@ -151,12 +153,12 @@ These use the invented fixtures in `tests/fixtures/` and the documents built in 
 - OpenAI: a fake client that returns scripted rewrites, failures and malformed responses, apart from the six SDK-level tests above.
 - Crossref: a stand-in that returns scripted records, including retractions.
 - Google sign-in: identity claims are supplied directly to `email_from_identity`; no OAuth flow runs.
-- PostgreSQL: a fake `psycopg` module for the unreachable-server tests. No query ran on PostgreSQL on the development Mac. The PostgreSQL variants are written, and GitHub Actions is meant to run them; that run has not yet happened (see "Continuous integration").
+- PostgreSQL: a fake `psycopg` module for the unreachable-server tests. No query ran on PostgreSQL on the development Mac. GitHub Actions has run the PostgreSQL variants against PostgreSQL 16 (see "Continuous integration"); they have not run against the production provider.
 - Sentry: scrubbing is tested on event dictionaries; `sentry_sdk` is not installed.
 
 **Not tested at all in the suite**
 
-- Any call to real PostgreSQL, Stripe, OpenAI, Google or Crossref, from the development Mac. The only live traffic of any kind was during development, outside the suite: four Crossref lookups (three well-known retracted papers by DOI and one title search) with a generic User-Agent and no manuscript text, to confirm the field names.
+- Any call to real Stripe, OpenAI, Google or Crossref, and any call to PostgreSQL from the development Mac or to the production provider. The only live traffic of any kind was during development, outside the suite: four Crossref lookups (three well-known retracted papers by DOI and one title search) with a generic User-Agent and no manuscript text, to confirm the field names.
 - Microsoft Word. The tracked-changes file has not been opened in Word, or in LibreOffice, which is not installed.
 - Real browsers other than the development checks listed below.
 - Screen readers.
@@ -173,7 +175,7 @@ These were run once, in throwaway virtual environments or on a local port, and a
 
 ## Skipped tests
 
-63 skipped, in two groups.
+63 skipped on the development Mac, in two groups. In CI only the LibreOffice case skips.
 
 | Count | Where | Reason | How to run |
 | --- | --- | --- | --- |
@@ -193,7 +195,13 @@ It adds three things the laptop run cannot:
 - A `psycopg` connection check before the tests, so a database that did not start is reported as such.
 - The `ruff` check, run even when the tests fail.
 
-The workflow has not run. Nothing has been pushed, so the PostgreSQL code (the advisory locks, the `?` to `%s` rewriting, the migrations and the row counts after `ON CONFLICT DO NOTHING`) has still not run on a server. The first run is the first evidence. It tests PostgreSQL 16; if the production database is newer, change `image: postgres:16` to match.
+The branch was pushed to `origin` on 12 December 2026 and the workflow has run three times.
+
+1. The first run failed before any test ran. `apt-get update` hit a 403 from the runner's preinstalled Microsoft apt source, and lint ran without `ruff` installed. Commit `4fb90e7` drops that source, runs lint only after the install, and moves the actions to `checkout@v5` and `setup-python@v6`.
+2. The second run had 40 failures. The version ranges let CI install Streamlit 1.68.0 and PyMuPDF 1.28.2, which the code had never run on. 38 `AppTest` cases failed because Streamlit 1.68 resolves a relative script path against the test file; two more failed on session state and PDF size. Commit `e4cdcbf` pins every dependency exactly to the tested version (`requirements.txt`, `requirements-webhook.txt` and `pyproject.toml`), adds a test that requires exact pins and matching shared pins, and gives `AppTest` an absolute path.
+3. The third run, 48956803480 at `e4cdcbf`, is green: 1004 passed and 1 skipped (the LibreOffice round trip), with lint passing. All 62 PostgreSQL cases ran against a real PostgreSQL 16 server.
+
+The PostgreSQL code (the advisory locks, the `?` to `%s` rewriting, the migrations and the row counts after `ON CONFLICT DO NOTHING`) has therefore run on a real server. It has not run against the production provider (Neon or Supabase); that remains an optional owner check. The workflow tests PostgreSQL 16; if the production database is newer, change `image: postgres:16` to match.
 
 One defect came out of the review that led to this workflow. The PostgreSQL path relied on READ COMMITTED isolation for its per-account advisory lock without stating it, so a server or role default of REPEATABLE READ would let a charge miss the one before it. Every transaction now begins with `BEGIN ISOLATION LEVEL READ COMMITTED`. SQLite cannot show this fault, because `BEGIN IMMEDIATE` locks the whole file.
 
@@ -203,13 +211,13 @@ An independent reviewer, who wrote none of the code, examined the branch at `4c2
 
 **Verdict.** Ready for a free beta, used signed out. Not ready to take money. The free report was reliable on the three manuscripts and the payment core credited exactly once in every SQLite race tried.
 
-**Issues.** Sixteen, none critical: three high (ACC-1 to ACC-3), six medium (ACC-4 to ACC-9) and seven low (ACC-10 to ACC-16). Fourteen are fixed and two are partly fixed.
+**Issues.** Sixteen, none critical: three high (ACC-1 to ACC-3), six medium (ACC-4 to ACC-9) and seven low (ACC-10 to ACC-16). Fifteen are fixed and one (ACC-1) is partly fixed.
 
 | ID | Severity | Issue | Status |
 | --- | --- | --- | --- |
 | ACC-1 | High | Rewrite validation accepted a dropped minus sign and reordered numbers | Partly fixed (`4a7a8c6`): signs, comparisons, same-unit order and repeats are checked; numbers of different units can still move past each other |
 | ACC-2 | High | Legal pages hold `[OWNER: ...]` and production did not refuse them | Fixed (`c80aaa4`); the owner still fills the pages |
-| ACC-3 | High | PostgreSQL ledger never executed | Partly fixed (`95724ad`): CI workflow and an isolation-level fix; no server run yet |
+| ACC-3 | High | PostgreSQL ledger never executed | Fixed (`95724ad`, `e4cdcbf`): CI workflow and an isolation-level fix; all 62 PostgreSQL cases passed on PostgreSQL 16 in CI. Not yet run on the production provider (optional) |
 | ACC-4 | Medium | A refund before the credit was lost, and the payment credited later | Fixed (`e9604e8`, migration 5) |
 | ACC-5 | Medium | Webhook service ran on local SQLite in production without `DATABASE_URL` | Fixed (`0069f95`) |
 | ACC-6 | Medium | No uncited-reference check for author-year manuscripts | Fixed (`b974bfc`) |
@@ -226,9 +234,9 @@ An independent reviewer, who wrote none of the code, examined the branch at `4c2
 
 **Still needs a real service.** Nothing in the suite replaces these:
 
-- A green GitHub Actions run with the PostgreSQL cases executed (ACC-3).
 - A Stripe test-mode purchase end to end: Checkout, the webhook, a closed-tab purchase, a refund and a refund before credit.
 - Real Google sign-in and the hand-over across its redirect.
 - The OpenAI quality check: rewrite rejection rate, real cost per 1,000 words and live quota behaviour.
 - The tracked-changes file opened in Microsoft Word.
 - Real journal PDFs, a screen reader and `pip-audit`.
+- Merging `launch/phase1` into `main` (the owner), the legal `[OWNER: ...]` placeholders, and optionally a PostgreSQL run on the production provider.

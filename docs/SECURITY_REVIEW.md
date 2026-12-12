@@ -34,7 +34,7 @@ Result on this branch: 237 passed, 13 skipped, 37 xfailed in 33 s (baseline 113 
 | SEC-16 | Low | Delayed payments dropped; no refund handling | Partly fixed (b45c7df, 1330314) | Delayed payments wait and are credited (platform merge); `charge.refunded` removes unspent words; disputes not handled |
 | SEC-17 | Low | Prompt injection from manuscript text | Fixed (rewriting merge; verified) | System message, random-tag markers, validation of every rewrite and an output cap; three tests named in the Fix pass |
 | SEC-18 | Low | Markdown report does not escape content | Accepted | Unchanged; the file is not rendered by the app |
-| SEC-19 | Medium | Unpinned dependencies; audit not yet run | Partly fixed | requirements.txt bounds each package from the tested version to the next major; no lock file, and no audit run (pip-audit not installed) |
+| SEC-19 | Medium | Unpinned dependencies; audit not yet run | Partly fixed | Every dependency is pinned exactly to the tested version in requirements.txt, requirements-webhook.txt and pyproject.toml (e4cdcbf), and a test requires exact pins; no lock file for transitive packages, and pip-audit has not been run |
 | SEC-20 | Low | Sign-in cookies lack the Secure flag | Open (owner) | No code change possible; serve over HTTPS only and confirm on the live site |
 | SEC-21 | Low | Text after the reference list sent to Crossref | Fixed (bba4ba7) | The list ends at back matter or the first block that is not a reference, and each entry is cut to 600 characters; the SEC-21 test and nine new cases pass |
 
@@ -284,6 +284,8 @@ feedback/ai_suggestions.py:47-56 places the passage inside `---` markers in a si
 reports/report_generator.py writes finding text and quotes into Markdown unescaped. The file contains only the visitor's own content and is not rendered by the app, so this is accepted. If the report is ever rendered in the app or shared, escape it as in SEC-12.
 
 ### SEC-19 (Medium): unpinned dependencies; audit not yet run
+
+**Status:** Partly fixed. Version ranges let the second CI run install Streamlit 1.68.0 and PyMuPDF 1.28.2, which the code had never run on, and 40 tests failed. Commit e4cdcbf pins every dependency exactly to the tested version (requirements.txt, requirements-webhook.txt and pyproject.toml) and adds a test that requires exact pins and matching shared pins. `pip-audit` has not been run, so the audit part stays open. The evidence below is the original finding.
 
 requirements.txt lists ten packages with no versions except `streamlit>=1.40`, so each deployment installs whatever is current and builds are not reproducible. `pip-audit` and `safety` are not installed here, so no vulnerability audit has been run. Versions installed locally:
 

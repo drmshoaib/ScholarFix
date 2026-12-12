@@ -3,7 +3,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 941 passed, 63 skipped](https://img.shields.io/badge/tests-941%20passed%2C%2063%20skipped-brightgreen.svg)](tests/)
+[![Tests: 942 passed, 63 skipped](https://img.shields.io/badge/tests-942%20passed%2C%2063%20skipped-brightgreen.svg)](tests/)
 [![Streamlit](https://img.shields.io/badge/streamlit-app-FF4B4B.svg)](https://streamlit.io/)
 
 ScholarFix is a Streamlit MVP for academic authors, editors, research groups, and education teams
@@ -137,7 +137,7 @@ redpen_mvp/
 |-- scripts/                       # init_db.py, reconcile_payments.py, benchmark.py
 |-- utils/                         # Diff, sections, text metrics
 |-- assets/                        # Logo, style, journal profiles, plans, legal pages
-|-- tests/                         # The suite (941 passed, 63 skipped here)
+|-- tests/                         # The suite (942 passed, 63 skipped here)
 |-- docs/                          # Reports, owner checklists, roadmap; see below
 |-- .github/workflows/tests.yml    # CI: the suite and ruff, with PostgreSQL 16
 |-- archive/                       # Legacy prototype and placeholders
@@ -245,11 +245,11 @@ python3 -m ruff check .
 python3 scripts/benchmark.py
 ```
 
-The suite gives 941 passed and 63 skipped on a machine with no PostgreSQL server or LibreOffice:
+The suite gives 942 passed and 63 skipped on a machine with no PostgreSQL server or LibreOffice:
 62 skips are the PostgreSQL variants of the ledger and webhook tests, and one is a LibreOffice check.
 Set `TEST_DATABASE_URL` to a throwaway PostgreSQL database (its tables are emptied) to run the
-PostgreSQL cases. GitHub Actions runs the whole suite against PostgreSQL 16 on every push; that
-workflow has not yet run. `ruff` reports six E402 errors in `scripts/benchmark.py`, which set
+PostgreSQL cases. GitHub Actions runs the whole suite against PostgreSQL 16 on every push. The run at
+`e4cdcbf` is green: 1004 passed, 1 skipped (the LibreOffice check), lint passing. `ruff` reports six E402 errors in `scripts/benchmark.py`, which set
 `sys.path` before importing. Pytest, ruff and httpx are optional development dependencies in `pyproject.toml`.
 
 ## Security And Privacy
@@ -268,7 +268,7 @@ workflow has not yet run. `ruff` reports six E402 errors in `scripts/benchmark.p
 - PDF extraction quality depends on the source PDF structure.
 - Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
-- Sign-in, Stripe payments and the PostgreSQL ledger are covered by tests with stand-ins or on SQLite; none has been run against a live provider or server yet. An independent review of the finished branch is in `docs/ACCEPTANCE_REVIEW.md`: fourteen of its sixteen issues are fixed and two are partly fixed.
+- Sign-in and Stripe payments are covered by tests with stand-ins, and the ledger by tests on SQLite and, in CI, on PostgreSQL 16; none has been run against a live provider or the production database yet. An independent review of the finished branch is in `docs/ACCEPTANCE_REVIEW.md`: fifteen of its sixteen issues are fixed and one is partly fixed.
 - Rewrite checks reject changed citations, numbers, signs and equations, but numbers of different units may still move past each other within a passage.
 - A refund in Stripe removes the refunded pack's unspent words through the webhook (`charge.refunded`); disputes are not handled. There are no subscriptions or invoices in the app.
 - SQLite is for development. Production needs `DATABASE_URL` set to a PostgreSQL database, and the app refuses to start in production without it.
