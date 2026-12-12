@@ -26,12 +26,12 @@ Three issues block a paid launch:
 
 Of the six medium issues, ACC-4 and ACC-5 concern money and should be fixed before launch.
 
-| Severity | Count | Issues |
-| --- | --- | --- |
-| Critical | 0 | |
-| High | 3 | ACC-1 to ACC-3 |
-| Medium | 6 | ACC-4 to ACC-9 |
-| Low | 7 | ACC-10 to ACC-16 |
+| Severity | Count | Issues | Fixed so far |
+| --- | --- | --- | --- |
+| Critical | 0 | | |
+| High | 3 | ACC-1 to ACC-3 | ACC-2; ACC-1 and ACC-3 in part |
+| Medium | 6 | ACC-4 to ACC-9 | ACC-4, ACC-5, ACC-7, ACC-8, ACC-9 |
+| Low | 7 | ACC-10 to ACC-16 | ACC-13, ACC-14, ACC-15 |
 
 ## 2. Answers
 
@@ -306,6 +306,8 @@ This breaks the brief's rule on results and numbers. It also contradicts the Imp
 - Add one test per accepted case above.
 - Show the validation note for every format, and word it to match what is checked.
 
+**Status:** Partly fixed in 4a7a8c6. `check_rewrite` now rejects a changed or dropped sign, a changed comparison, swapped values of the same unit and a dropped repeat, with one test per probe case in tests/test_rewrite_validation.py. Numbers of different units may still move past each other, because the existing test that allows "In 2020 the flow was 5 m/s" requires it. The validation note for Word and PDF users is not changed: it is outside `run_rewrite`.
+
 ### ACC-2 (High): the legal pages still hold owner placeholders, and production does not refuse them
 
 **Evidence.** assets/legal/privacy.md lines 32, 34 and 138, and assets/legal/terms.md lines 24, 26, 36, 58, 78 and 86, hold `[OWNER: ...]`. That covers the operator's legal name, address and company number, the effective date, the refund policy, the liability cap, the governing law and the supervisory authority. In the browser, `?page=privacy` showed "ScholarFix is run by [OWNER: operator legal name]".
@@ -313,6 +315,8 @@ This breaks the brief's rule on results and numbers. It also contradicts the Imp
 `config.validate` does not look at the legal pages, and tests/test_legal_pages.py asserts that the placeholders are present (QA plan, A-7). A paid service whose terms say "[OWNER: refund policy]" does not give consumers the trader and cancellation information they are owed.
 
 **Fix.** The owner fills in every placeholder and has the pages reviewed. In code, add a critical production `Problem` when any `[OWNER:` remains in assets/legal/*.md, and change the test to assert that none remain.
+
+**Status:** Fixed in c80aaa4. `config.legal_placeholder_problems` is a critical start-up problem in production while any `[OWNER:` remains in assets/legal/*.md, and a warning in development (tests/test_legal_pages.py). The owner still fills in the pages (manual actions, section 9).
 
 ### ACC-3 (High): the PostgreSQL ledger has never been executed
 
@@ -331,6 +335,8 @@ The three-path race test has no PostgreSQL variant. Under SQLite, `BEGIN IMMEDIA
 - parametrise tests/test_webhook_and_reconcile.py over both backends;
 - run `scripts/init_db.py --check`, then apply, then open `?page=admin` against that database.
 
+**Status:** Partly fixed in 95724ad. .github/workflows/tests.yml runs the suite with a postgres:16 service and fails if the PostgreSQL cases skip; the webhook tests, the three-path race and new refund races are parametrised over both backends. The review found one dialect bug, now fixed: the locks relied on READ COMMITTED without setting it. The cases have still not run on a real server; the first push runs them.
+
 ### ACC-4 (Medium): a refund made before the credit is lost, and the payment is credited later
 
 **Evidence.** A probe reproduced it. A checkout was started, its `checkout.session.completed` webhook never arrived, and the payment was fully refunded. The `charge.refunded` webhook got 200 "unknown payment", because `record_refund` finds no credited purchase (accounts/store.py:690-698). `reconcile_payments --apply` then credited 10,000 words, because a Checkout Session's `payment_status` stays "paid" after a refund and `reconcile_checkouts` credits any paid session (billing/service.py:275-281). Stripe's own retry of a `checkout.session.completed` that once got 503 would do the same, and so would the buyer's return link.
@@ -344,6 +350,8 @@ This order is likely in practice. A customer writes "I paid but have no words", 
 
 As a minimum, answer an unmatched refund with 500, so that Stripe keeps retrying it until the credit exists.
 
+**Status:** Fixed in e9604e8. Migration 5 keeps a refund that matches no credited purchase in `refunds_before_credit`, and `credit_purchase` applies it in the credit's transaction, so a late webhook, the return and reconciliation add no words (tests in tests/test_webhook_and_reconcile.py and tests/test_accounts_and_billing.py).
+
 ### ACC-5 (Medium): in production, the webhook service runs on a local SQLite file when `DATABASE_URL` is missing
 
 **Evidence.** I started it with `APP_ENV=production`, a signing secret and no `DATABASE_URL`. It only logged a warning (webhook_app.py:119-130). `/health` returned `{"status": "ok", "database": "ok", "configured": true}`. A signed live `checkout.session.completed` was answered 200 "credited", but into the SQLite file at `SCHOLARFIX_DB_PATH` (webhook_app.py:46-61), which the app never reads.
@@ -351,6 +359,8 @@ As a minimum, answer an unmatched refund with 500, so that Stripe keeps retrying
 Stripe will not retry a 200. The deployment guide's smoke test, step 5, would pass, because the buyer's return credits the payment in the app's database. Buyers who do not come back wait for the next reconciliation, and on hosts that wipe their disk the record is lost.
 
 **Fix.** In `_startup`, exit when `APP_ENV=production` and either `DATABASE_URL` or `STRIPE_WEBHOOK_SECRET` is empty. Report the backend (`"postgresql"` or `"sqlite"`) in `/health`, and add that check to the smoke test.
+
+**Status:** Fixed in 0069f95. `webhook_app._startup` exits in production without `DATABASE_URL` or `STRIPE_WEBHOOK_SECRET` (shared check `config.webhook_problems`), the store factory answers 503 rather than open SQLite, `/health` reports the backend, and the reconciliation script refuses SQLite in production.
 
 ### ACC-6 (Medium): uncited references are never checked for author-year manuscripts
 
@@ -375,6 +385,8 @@ The reservation needs only enough balance, so a free-trial account can press "Su
 - After a few consecutive requests in which every passage was rejected, charge a small minimum.
 - The owner sets a monthly budget in the OpenAI project.
 
+**Status:** Fixed in 33e911c. `run_rewrite` refuses a request once the account has had `UNCHARGED_REWRITES_PER_HOUR` (default 10) requests in the past hour that charged nothing, counted from the usage table, so a reload does not reset it (tests/test_rewrite_charging.py). No daily token cap or minimum charge was added; the OpenAI budget stays a manual action.
+
 ### ACC-8 (Medium): reconciliation misreports purchases made by accounts later deleted
 
 **Evidence.** In a probe, a purchase was credited by the webhook and the account was then deleted.
@@ -385,6 +397,8 @@ The reservation needs only enough balance, so a free-trial account can press "Su
 The same happens on every run whose period covers the purchase. `delete_account` removes the ledger credit (accounts/store.py:477-483), and `reconcile_checkouts` decides from `is_credited`, which reads the ledger (billing/service.py:276-278). The tool used for money therefore tells the owner to refund a purchase that was delivered and possibly spent.
 
 **Fix.** Treat a purchase whose status is `credited` as done, whatever the ledger holds. Reword the log message so that it no longer advises a refund for credited purchases.
+
+**Status:** Fixed in 1121172. Reconciliation skips any purchase marked credited, a late webhook for it is a duplicate, and only a never-credited payment of a deleted account is reported, with a log line that says so (tests/test_webhook_and_reconcile.py).
 
 ### ACC-9 (Medium): the money-path tests are weaker than their names
 
@@ -401,6 +415,8 @@ The same happens on every run whose period covers the purchase. `delete_account`
 - Assert `rewritten == [600]` and that the second tab saw a warning.
 - Assert `len(results) == 9`, and turn `PytestUnhandledThreadExceptionWarning` into an error.
 - Give the settlement tests an email with a pending checkout, and assert on the gateway's lookups.
+
+**Status:** Fixed in 93c2b8b, with the race test in 95724ad. tests/test_qa_flows.py drives `?checkout=success` and `?checkout=cancelled` through a fake `stripe` module; the overlapping-rewrites test asserts `rewritten == [600]` and the warning; the race requires nine results and no thread exception; the settlement tests assert the gateway's lookups.
 
 ### ACC-10 (Low): "Your payment has been received" appears when nothing was verified
 
@@ -426,17 +442,23 @@ The same happens on every run whose period covers the purchase. `delete_account`
 
 **Fix.** Charge only items whose rewrite differs (`item.changed`), or say in the FAQ and the pricing text that unchanged paragraphs are charged.
 
+**Status:** Fixed in 899e65b. A passage returned unchanged is charged nothing and is reported as needing no changes (tests/test_rewrite_charging.py, tests/test_rewrite_recovery.py).
+
 ### ACC-14 (Low): the Sentry fallback drops `include_local_variables=False`
 
 **Evidence.** analytics/monitoring.py:108-110. The fallback for older SDK versions keeps only `dsn`, `environment`, `send_default_pii`, `before_send` and `before_breadcrumb`. Local variables, which can hold manuscript text, would then be protected only by the `before_send` scrubber. The security review raised this under "Other observations", and it is still open.
 
 **Fix.** Add `include_local_variables` to the essential settings, or leave monitoring off if the SDK rejects it.
 
+**Status:** Fixed in f849bf3. The fallback keeps `include_local_variables=False`, and an SDK that rejects it is not started (tests/test_analytics_and_admin.py).
+
 ### ACC-15 (Low): the admin revenue figure ignores refunds and assumes two-decimal currencies
 
 **Evidence.** admin/metrics.py:145 sums `amount_total` over credited purchases without subtracting `refunded_amount`. `_money` in admin/page.py divides every currency by 100.
 
 **Fix.** Subtract the refunded amounts, show the refunds as their own figure, and format the amount by currency.
+
+**Status:** Fixed in 0f96549. The admin table shows revenue, refunds made in the period and net for each currency, formatted by `format_amount`, which knows Stripe's zero-decimal currencies (tests/test_analytics_and_admin.py).
 
 ### ACC-16 (Low): awkward wording when a file is over the text limit
 
