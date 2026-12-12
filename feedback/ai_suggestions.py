@@ -145,8 +145,12 @@ def system_prompt(
     instruction: str = "",
     spelling: str = "",
     reminder: str = "",
+    equation_markers: bool = False,
 ) -> str:
-    """The instructions for one passage, delimited by the ``start`` and ``end`` markers."""
+    """The instructions for one passage, delimited by the ``start`` and ``end`` markers.
+
+    ``equation_markers`` adds a line about the ``[equation]`` markers in text from Word files.
+    """
     lines = [
         "You are a copy editor for academic manuscripts. You rewrite one passage of the "
         "author's manuscript at a time.",
@@ -176,6 +180,13 @@ def system_prompt(
         "- every equation and mathematical expression, inline or displayed, and every LaTeX "
         "command;",
         "- every URL and DOI.",
+    ]
+    if equation_markers:
+        lines.append(
+            "- every [equation] marker. Each stands for an equation in the author's file that is "
+            "not shown here; keep it at the same point in its sentence."
+        )
+    lines += [
         "",
         "Never add references, citations, results, numbers or claims that are not in the "
         "passage, and never remove any.",
@@ -212,6 +223,7 @@ def build_messages(
         instruction=instruction,
         spelling=spelling,
         reminder=reminder,
+        equation_markers="[equation]" in text,
     )
     return [
         {"role": "system", "content": system},

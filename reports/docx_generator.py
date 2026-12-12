@@ -11,7 +11,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm
 
-from feedback.rewrite import RewriteItem
+from feedback.rewrite import EQUATION_MARKER, RewriteItem
 from utils.diff_utils import word_diff
 
 # Characters XML 1.0 does not allow: most control characters, lone surrogates, U+FFFE and U+FFFF.
@@ -64,6 +64,12 @@ def generate_tracked_changes_docx(
         "Suggested changes are recorded as tracked changes. "
         "In Word, use Review > Accept or Reject to go through them."
     ).runs[0].italic = True
+    if any(EQUATION_MARKER in item.original for item in items):
+        document.add_paragraph(
+            f"{EQUATION_MARKER} marks where your file has an equation. Equations are not "
+            "copied into this document, so copy the changed sentences into your own file "
+            "rather than replacing it with this one."
+        ).runs[0].italic = True
 
     date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     revision_id = 0

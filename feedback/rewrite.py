@@ -69,6 +69,14 @@ _LATEX_MARKUP_RE = re.compile(
     flags=re.DOTALL,
 )
 _PROSE_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+# Where Word text had an equation (parsers.docx_parser.EQUATION_PLACEHOLDER). A rewrite keeps
+# every marker, and a paragraph of nothing but markers (a displayed equation, perhaps with its
+# number) is kept as a passage that is not rewritten, so the export shows where it was.
+EQUATION_MARKER = "[equation]"
+_EQUATION_LINE_RE = re.compile(
+    r"^[ \t]*\[equation\](?:[ \t]*\[equation\])*[ \t]*(?:\(\s*[\w.]{1,10}\s*\)[ \t]*)?$",
+    flags=re.MULTILINE,
+)
 
 # Why a passage was not rewritten, in words an author can read. Keys are ``RewriteItem.failure``.
 REASONS = {
@@ -169,15 +177,27 @@ class RewriteUsage:
 def _prose_word_count(text: str, latex: bool) -> int:
     if latex:
         text = _LATEX_MARKUP_RE.sub(" ", text)
-    return len(_PROSE_WORD_RE.findall(text))
+    return len(_PROSE_WORD_RE.findall(text.replace(EQUATION_MARKER, " ")))
 
 
 def plan_passages(text: str, max_chars: int = PASSAGE_MAX_CHARS) -> list[tuple[str, bool]]:
     """Cut plain text into ``(passage, rewritable)`` pairs.
 
     Paragraphs longer than ``max_chars`` are divided at sentence boundaries.
-    Passages with too few words to be prose are marked as not rewritable.
+    Passages with too few words to be prose are marked as not rewritable, and so is a line
+    holding only ``[equation]`` markers (a displayed equation in Word text), which is kept in
+    its place.
     """
+    passages: list[tuple[str, bool]] = []
+    start = 0
+    for equation in _EQUATION_LINE_RE.finditer(text):
+        passages += _plan_prose(text[start : equation.start()], max_chars)
+        passages.append((" ".join(equation.group().split()), False))
+        start = equation.end()
+    return passages + _plan_prose(text[start:], max_chars)
+
+
+def _plan_prose(text: str, max_chars: int) -> list[tuple[str, bool]]:
     passages = []
     for paragraph in split_paragraphs(text):
         if len(paragraph) <= max_chars:
@@ -385,6 +405,7 @@ def _squash(text: str) -> str:
 class _Protected:
     """The parts of a passage a rewrite must keep, and the prose left after removing them."""
 
+    equations: int
     citations: Counter
     references: set
     labels: Counter
@@ -429,7 +450,8 @@ def _author_year(text: str) -> tuple[Counter, str]:
 
 def _protected(text: str, latex: bool) -> _Protected:
     """Collect what a rewrite must keep, removing each kind before looking for the next."""
-    rest = text
+    equations = text.count(EQUATION_MARKER)
+    rest = text.replace(EQUATION_MARKER, " ")
     maths: set = set()
     comments: set = set()
     if latex:
@@ -464,6 +486,7 @@ def _protected(text: str, latex: bool) -> _Protected:
         rest = rest.replace("\\%", "%").replace("~", " ").replace("\\,", " ")
     numbers = {number + unit.replace(" ", "") for number, unit in _NUMBER_RE.findall(rest)}
     return _Protected(
+        equations=equations,
         citations=citations,
         references=references,
         labels=labels,
@@ -495,7 +518,11 @@ def check_rewrite(original: str, rewrite: str, *, latex: bool = False) -> str:
         return "citation"
     if before.references != after.references or before.labels != after.labels:
         return "reference"
-    if before.maths != after.maths or before.symbols != after.symbols:
+    if (
+        before.maths != after.maths
+        or before.symbols != after.symbols
+        or before.equations != after.equations
+    ):
         return "maths"
     if before.numbers != after.numbers:
         return "number"

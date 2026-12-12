@@ -5,6 +5,7 @@ Driven through Streamlit's AppTest. Nothing here calls Crossref, OpenAI or Strip
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 
@@ -189,3 +190,120 @@ app.render_bib_control()
     ).run()
 
     assert "Müller" in at.session_state["bib_text"]
+
+
+# ---------------------------------------------------------------------------
+# Word text: [equation] markers and blank-line paragraphs through rewriting and export
+# ---------------------------------------------------------------------------
+
+WORD_TEXT = (
+    "Introduction\n\n"
+    "The mixing time in the estuary is set by the tidal range and by the river flow.\n\n"
+    "[equation] (1)\n\n"
+    "where [equation] is the mixing time and the flux through the mouth is very small.\n\n"
+    "[equation]\n\n"
+    "The salt then reaches far upstream in very dry summers with little river flow."
+)
+
+
+def test_display_equations_stay_in_place_and_are_not_rewritten() -> None:
+    from feedback.rewrite import plan_passages
+
+    passages = plan_passages(WORD_TEXT)
+
+    assert passages == [
+        ("The mixing time in the estuary is set by the tidal range and by the river flow.", True),
+        ("[equation] (1)", False),
+        ("where [equation] is the mixing time and the flux through the mouth is very small.", True),
+        ("[equation]", False),
+        ("The salt then reaches far upstream in very dry summers with little river flow.", True),
+    ]
+
+
+def test_the_marker_matches_the_word_parser() -> None:
+    pytest.importorskip("docx")
+    from feedback.rewrite import EQUATION_MARKER
+    from parsers.docx_parser import EQUATION_PLACEHOLDER
+
+    assert EQUATION_MARKER == EQUATION_PLACEHOLDER
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "problem"),
+    [
+        ("where [equation] denotes the mixing time and the flux.", ""),
+        ("where the mixing time is shown and the flux.", "maths"),
+        ("where [equation] is the mixing time and [equation] the flux.", "maths"),
+        ("where [Equation] is the mixing time and the flux.", "maths"),
+    ],
+)
+def test_a_rewrite_must_keep_each_equation_marker(rewrite: str, problem: str) -> None:
+    from feedback.rewrite import check_rewrite
+
+    assert check_rewrite("where [equation] is the mixing time and the flux.", rewrite) == problem
+
+
+def test_the_prompt_explains_equation_markers_only_when_there_are_some() -> None:
+    from feedback.ai_suggestions import build_messages
+
+    with_marker = build_messages("where [equation] is the mixing time.")[0]["content"]
+    without = build_messages("The mixing time is short.")[0]["content"]
+
+    assert "every [equation] marker" in with_marker
+    assert "[equation]" not in without
+
+
+def test_a_rewrite_that_drops_an_equation_is_not_used() -> None:
+    from feedback.rewrite import plan_passages, rewrite_passages
+    from tests.test_rewrite_recovery import ScriptedClient, completion
+
+    def respond(passage, _number, _messages):
+        return completion(passage.replace("very ", "").replace("[equation] ", ""))
+
+    client = ScriptedClient(respond)
+    passages = plan_passages(WORD_TEXT)
+    items = rewrite_passages(passages, client=client, max_workers=1)
+
+    assert [item.changed for item in items] == [False, False, False, False, True]
+    assert items[2].failure == "maths" and items[2].rewrite == items[2].original
+    assert not any(passage.startswith("[equation]") for passage, _ in client.calls)
+
+
+def test_tracked_changes_keep_equation_markers_as_unchanged_text() -> None:
+    pytest.importorskip("docx")
+    from docx import Document
+
+    from feedback.rewrite import RewriteItem, plan_passages
+    from reports.docx_generator import generate_tracked_changes_docx
+
+    items = [
+        RewriteItem(passage, passage.replace("very ", "") if rewritable else passage)
+        for passage, rewritable in plan_passages(WORD_TEXT)
+    ]
+    data = generate_tracked_changes_docx("Introduction", items, [True] * len(items))
+
+    body = Document(io.BytesIO(data)).element.body  # python-docx knows the w: prefix
+    changed = "".join(body.xpath(".//w:ins//w:t/text() | .//w:del//w:delText/text()"))
+    # Each paragraph's text outside any revision.
+    texts = ["".join(p.xpath("./w:r/w:t/text()")) for p in body.xpath(".//w:p")]
+
+    assert "very" in changed and "[equation]" not in changed
+    assert "[equation] (1)" in texts and "[equation]" in texts
+    assert any(text.startswith("where [equation] is the mixing time") for text in texts)
+    assert any("marks where your file has an equation" in text for text in texts)
+
+
+def test_a_word_file_with_equations_goes_from_upload_to_export() -> None:
+    pytest.importorskip("docx")
+    from feedback.rewrite import RewriteItem, final_text, plan_passages
+    from parsers import extract_document
+    from reports.docx_generator import generate_tracked_changes_docx
+    from tests.synthetic_docs import docx_with_features
+
+    raw, _check = extract_document("features.docx", docx_with_features())
+    passages = plan_passages(raw)
+    items = [RewriteItem(text, text) for text, _ in passages]
+
+    assert any(text.startswith("[equation]") and not rewritable for text, rewritable in passages)
+    assert final_text(items, [True] * len(items)).count("[equation]") == raw.count("[equation]")
+    assert generate_tracked_changes_docx("Paper", items, [True] * len(items))
