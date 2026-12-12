@@ -22,13 +22,15 @@ cp .env.example .env
 streamlit run app.py
 ```
 
-With the shipped `.env.example` the app runs in development mode: `REDPEN_DEV_MODE=true`
-signs every visitor in as one shared test account, the ledger is a SQLite file at
-`~/.scholarfix/scholarfix.db` (or `SCHOLARFIX_DB_PATH`), and the account menu can add test
-words. No credentials are needed for the free checks. AI rewriting needs `OPENAI_API_KEY`, and
+`.env.example` leaves development sign-in off. For local work, set `REDPEN_DEV_MODE=true` in
+your `.env`: it signs every visitor in as one shared test account. It takes effect only when
+`APP_BASE_URL` is a localhost address (`localhost`, `127.0.0.1` or `[::1]`, which the example's
+`http://localhost:8501` is) and `APP_ENV` is not `production`; anywhere else the app ignores it
+and logs a warning. Locally the ledger is a SQLite file at `~/.scholarfix/scholarfix.db` (or
+`SCHOLARFIX_DB_PATH`), and in development mode the account menu can add test words. No credentials are needed for the free checks. AI rewriting needs `OPENAI_API_KEY`, and
 the test-words button means you can try it without Stripe.
 
-To try real Google sign-in locally, set `REDPEN_DEV_MODE=false`, copy
+To try real Google sign-in locally, leave `REDPEN_DEV_MODE=false`, copy
 `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, keep only the `[auth]` block
 and set its `redirect_uri` to `http://localhost:8501/oauth2callback` (add the same address to
 the Google OAuth client).

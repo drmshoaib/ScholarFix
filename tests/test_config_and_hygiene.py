@@ -166,6 +166,7 @@ def test_dev_mode_is_off_unless_asked_for(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("dotenv.load_dotenv", lambda *_args, **_kwargs: False)
     monkeypatch.delenv("REDPEN_DEV_MODE", raising=False)
     monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("APP_BASE_URL", raising=False)  # the default is a localhost address
     try:
         assert importlib.reload(config).DEV_MODE is False
         monkeypatch.setenv("REDPEN_DEV_MODE", "true")
@@ -186,6 +187,43 @@ def test_dev_mode_is_never_active_in_production(monkeypatch: pytest.MonkeyPatch)
     finally:
         monkeypatch.undo()
         importlib.reload(config)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "active"),
+    [
+        ("http://localhost:8501", True),
+        ("http://127.0.0.1:8501", True),
+        ("http://[::1]:8501", True),
+        ("https://scholarfix.streamlit.app", False),
+        ("http://0.0.0.0:8501", False),
+        ("http://localhost@scholarfix.example/", False),
+        ("http://app.localhost:8501", False),
+        ("", False),
+    ],
+)
+def test_dev_mode_works_only_on_a_localhost_address(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, active: bool
+) -> None:
+    """SEC-4: development sign-in is ignored on any other address, whatever APP_ENV says."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *_args, **_kwargs: False)
+    monkeypatch.setenv("REDPEN_DEV_MODE", "true")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("APP_BASE_URL", base_url)
+    try:
+        assert importlib.reload(config).DEV_MODE is active
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
+def test_dev_mode_away_from_localhost_is_reported_in_development() -> None:
+    environ = {"REDPEN_DEV_MODE": "true", "APP_BASE_URL": "https://scholarfix.example"}
+
+    problems = config.validate("development", environ)
+
+    assert [(p.setting, p.critical) for p in problems] == [("REDPEN_DEV_MODE", False)]
+    assert config.validate("development", {"REDPEN_DEV_MODE": "true"}) == []
 
 
 def test_settings_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,6 +301,44 @@ def test_each_unsafe_production_setting_is_critical(change: dict, setting: str) 
 
     assert [p.setting for p in problems if p.critical] == [setting]
     assert "s3cret" not in messages(problems)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["REPLACE_WITH_A_LONG_RANDOM_STRING", "replace-me-s3cret", "short-s3cret", " " * 40],
+)
+def test_a_weak_cookie_secret_stops_production(secret: str) -> None:
+    """SEC-10: a placeholder or short [auth] cookie_secret is refused, and never shown."""
+    problems = config.validate(
+        "production", GOOD_PRODUCTION, auth_configured=True, cookie_secret=secret
+    )
+
+    assert [(p.setting, p.critical) for p in problems] == [("[auth] cookie_secret", True)]
+    assert secret.strip() not in messages(problems) or not secret.strip()
+
+
+def test_a_strong_cookie_secret_passes() -> None:
+    secret = "k3Jx9-qWv0pL2mZ8rT6yB4nC1dF7gH5jS0aE3uI9oPq"
+    assert len(secret) >= config.MIN_COOKIE_SECRET_LENGTH
+
+    assert config.validate(
+        "production", GOOD_PRODUCTION, auth_configured=True, cookie_secret=secret
+    ) == []
+    # Unreadable (None) is not checked; the [auth] check covers a missing block.
+    assert config.validate("production", GOOD_PRODUCTION, auth_configured=True) == []
+
+
+def test_cookie_secret_is_read_from_the_auth_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit
+
+    from accounts.auth import auth_cookie_secret
+
+    monkeypatch.setattr(streamlit, "secrets", {"auth": {"cookie_secret": "abc"}})
+    assert auth_cookie_secret() == "abc"
+    monkeypatch.setattr(streamlit, "secrets", {"auth": {"client_id": "x"}})
+    assert auth_cookie_secret() is None
+    monkeypatch.setattr(streamlit, "secrets", {})
+    assert auth_cookie_secret() is None
 
 
 def test_a_live_key_is_refused_outside_production() -> None:

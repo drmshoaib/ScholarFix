@@ -199,7 +199,9 @@ REDPEN_DEV_MODE=true
 
 For local development, `REDPEN_DEV_MODE=true` signs you in as a test account that can add
 test words from the account menu. Every visitor shares that account, so never set it on a
-deployed app. It is off unless set, and a deployment with no configuration requires real sign-in.
+deployed app. It is off unless set (`.env.example` sets it to `false`), and it works only when
+`APP_BASE_URL` is a localhost address and `APP_ENV` is not `production`; anywhere else it is
+ignored with a warning in the log.
 
 ## Accounts And Payments
 

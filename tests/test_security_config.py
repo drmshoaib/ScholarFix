@@ -36,29 +36,22 @@ def test_streamlit_csrf_and_cors_protection_stay_on() -> None:
     assert server.get("enableCORS", True) is True
 
 
-@pytest.mark.xfail(
-    strict=True, reason="SEC-8: tracebacks and error messages are shown to visitors"
-)
 def test_error_details_are_hidden_from_visitors() -> None:
+    """SEC-8: an uncaught error shows a generic message only."""
     client = streamlit_config().get("client", {})
 
     assert client.get("showErrorDetails") in {"none", "type"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-7: Streamlit sends usage statistics from visitors' browsers by default",
-)
 def test_streamlit_usage_statistics_are_off() -> None:
+    """SEC-7: no usage statistics or analytics cookie from Streamlit's own service."""
     browser = streamlit_config().get("browser", {})
 
     assert browser.get("gatherUsageStats") is False
 
 
-@pytest.mark.xfail(
-    strict=True, reason="SEC-4: the example environment file turns development sign-in on"
-)
 def test_example_environment_does_not_turn_on_development_sign_in() -> None:
+    """SEC-4: a deployment copied from .env.example keeps real sign-in."""
     example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
     settings = dict(
         line.split("=", 1)

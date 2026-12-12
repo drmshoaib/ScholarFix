@@ -17,6 +17,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     from dotenv import load_dotenv
@@ -37,6 +38,9 @@ APP_NAME = "ScholarFix"
 DEVELOPMENT = "development"
 PRODUCTION = "production"
 APP_ENVIRONMENTS = (DEVELOPMENT, PRODUCTION)
+DEFAULT_BASE_URL = "http://localhost:8501"
+# Hosts that mean "this machine". Development sign-in works only when the app's address is one.
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def _env_flag(name: str, default: bool = False, environ: Mapping[str, str] | None = None) -> bool:
@@ -63,6 +67,36 @@ def _app_env(environ: Mapping[str, str] | None = None) -> str:
     return _env_str("APP_ENV", environ).lower() or DEVELOPMENT
 
 
+def _base_url(environ: Mapping[str, str] | None = None) -> str:
+    """APP_BASE_URL as the app uses it: the default when unset, as written when set."""
+    value = (os.environ if environ is None else environ).get("APP_BASE_URL")
+    return DEFAULT_BASE_URL if value is None else value.strip()
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether ``url`` is an http(s) address on this machine: localhost, 127.0.0.1 or ::1."""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme in {"http", "https"} and host in LOOPBACK_HOSTS
+
+
+def _dev_mode(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether development sign-in is on.
+
+    It must be asked for with REDPEN_DEV_MODE, APP_ENV must not be production, and APP_BASE_URL
+    must be a localhost address. A deployment copied from a local .env therefore keeps real
+    sign-in; ``validate`` reports the ignored setting so that it reaches the log.
+    """
+    return (
+        _env_flag("REDPEN_DEV_MODE", environ=environ)
+        and _app_env(environ) != PRODUCTION
+        and is_loopback_url(_base_url(environ))
+    )
+
+
 # development (the default) or production. Production refuses development sign-in and
 # test Stripe keys, and the app stops with a clear message if a critical setting is missing.
 APP_ENV = _app_env()
@@ -71,8 +105,9 @@ IS_PRODUCTION = APP_ENV == PRODUCTION
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 
 # Development mode signs every visitor in as one shared test account, so it must be asked for
-# explicitly, and it is never active in production whatever the setting says.
-DEV_MODE = _env_flag("REDPEN_DEV_MODE", default=False) and not IS_PRODUCTION
+# explicitly, and it is never active in production or on an address other than localhost,
+# whatever the setting says (SEC-4).
+DEV_MODE = _dev_mode()
 
 # Accounts and billing. The ledger defaults to the home directory, outside any synced folder.
 DB_PATH = Path(os.getenv("SCHOLARFIX_DB_PATH", Path.home() / ".scholarfix" / "scholarfix.db"))
@@ -84,7 +119,7 @@ FREE_TRIAL_WORDS = _env_int("FREE_TRIAL_WORDS", 1000)
 STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 # Signing secret of the webhook endpoint (whsec_...), used by webhook_app.py.
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
-APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8501").strip()
+APP_BASE_URL = _base_url()
 
 # Address customers can write to, shown in the footer and legal pages when set.
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
@@ -128,18 +163,31 @@ def _is_local_url(url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "0.0.0.0", "[::1]"} or host.endswith(".localhost")
 
 
+# Streamlit signs the sign-in cookies with [auth] cookie_secret; a guessable one lets anyone
+# forge a sign-in (SEC-10).
+MIN_COOKIE_SECRET_LENGTH = 32
+
+
+def weak_cookie_secret(secret: str) -> bool:
+    """Whether a cookie secret is a template placeholder or too short to be safe."""
+    secret = secret.strip()
+    return secret.upper().startswith("REPLACE") or len(secret) < MIN_COOKIE_SECRET_LENGTH
+
+
 def validate(
     app_env: str | None = None,
     environ: Mapping[str, str] | None = None,
     *,
     auth_configured: bool | None = None,
+    cookie_secret: str | None = None,
     plans_path: Path = BILLING_PLANS_PATH,
 ) -> list[Problem]:
     """List the problems with the configuration for ``app_env``.
 
     ``environ`` defaults to the process environment. ``auth_configured`` says whether the
-    ``[auth]`` block exists in the Streamlit secrets (``None``: not checked). Critical
-    problems stop the app in production; the others are logged.
+    ``[auth]`` block exists in the Streamlit secrets, and ``cookie_secret`` is its
+    ``cookie_secret`` (``None``: not checked). Critical problems stop the app in production;
+    the others are logged. No message contains a setting's value.
     """
     from billing.plans import load_plans, price_overrides
     from billing.stripe_gateway import stripe_key_problem
@@ -163,6 +211,13 @@ def validate(
         )
 
     if app_env != PRODUCTION:
+        if _env_flag("REDPEN_DEV_MODE", environ=env) and not is_loopback_url(_base_url(env)):
+            problems.append(Problem(
+                "REDPEN_DEV_MODE",
+                "REDPEN_DEV_MODE is ignored because APP_BASE_URL is not a localhost address. "
+                "Development sign-in works only on localhost, 127.0.0.1 or [::1].",
+                critical=False,
+            ))
         return problems
 
     database_url = _env_str("DATABASE_URL", env)
@@ -226,6 +281,14 @@ def validate(
             "[auth]", "The [auth] block is missing from the Streamlit secrets, so nobody can "
             "sign in.",
         ))
+    if cookie_secret is not None and weak_cookie_secret(cookie_secret):
+        problems.append(Problem(
+            "[auth] cookie_secret",
+            "The cookie_secret in the [auth] block of the Streamlit secrets is a placeholder "
+            f"or shorter than {MIN_COOKIE_SECRET_LENGTH} characters. Anyone who knows it can "
+            "sign in as any user. Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(48))"',
+        ))
 
     if not _env_str("OPENAI_API_KEY", env):
         problems.append(Problem(
@@ -248,12 +311,14 @@ def validate(
 _reported: set[str] = set()
 
 
-def startup_problems(auth_configured: bool | None = None) -> list[Problem]:
+def startup_problems(
+    auth_configured: bool | None = None, cookie_secret: str | None = None
+) -> list[Problem]:
     """Critical problems for this process's environment; others are logged once.
 
     In development only an unsafe Stripe key counts as critical.
     """
-    problems = validate(APP_ENV, auth_configured=auth_configured)
+    problems = validate(APP_ENV, auth_configured=auth_configured, cookie_secret=cookie_secret)
     for problem in problems:
         if problem.message not in _reported:
             _reported.add(problem.message)

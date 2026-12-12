@@ -240,3 +240,27 @@ def test_production_stops_with_a_clear_message_when_settings_are_missing(
         assert setting in message
     assert "s3cretvalue" not in message
     assert not at.get("file_uploader")  # stopped before the landing page
+
+
+def test_production_refuses_a_placeholder_cookie_secret(app_test, monkeypatch) -> None:
+    """SEC-10: the start-up check reads [auth] cookie_secret and never shows it."""
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setattr(config, "APP_ENV", "production")
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "DEV_MODE", False)
+
+    at = app_test()
+    at.secrets["auth"] = {
+        "redirect_uri": "https://scholarfix.example/oauth2callback",
+        "cookie_secret": "REPLACE_WITH_A_LONG_RANDOM_STRING",
+        "client_id": "id",
+        "client_secret": "s3cret",
+        "server_metadata_url": "https://accounts.example/.well-known/openid-configuration",
+    }
+    at.run()
+
+    assert not at.exception
+    message = "\n".join(str(e.value) for e in at.error)
+    assert "cannot start" in message and "cookie_secret" in message
+    assert "REPLACE_WITH_A_LONG_RANDOM_STRING" not in message
+    assert not at.get("file_uploader")

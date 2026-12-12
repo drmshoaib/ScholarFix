@@ -16,7 +16,7 @@ import streamlit as st
 
 import analytics
 import handover
-from accounts.auth import auth_configured, identity_email, signed_in
+from accounts.auth import auth_configured, auth_cookie_secret, identity_email, signed_in
 from accounts.store import (
     AccountStore,
     DatabaseUnavailable,
@@ -2374,7 +2374,11 @@ def main() -> None:
         return
 
     # Settings that would lose money or data stop a production app; values are never shown.
-    problems = startup_problems(auth_configured() if IS_PRODUCTION else None)
+    problems = (
+        startup_problems(auth_configured(), auth_cookie_secret())
+        if IS_PRODUCTION
+        else startup_problems()
+    )
     if problems:
         st.error(
             "ScholarFix cannot start because some settings are missing or unsafe:\n\n"
