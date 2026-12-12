@@ -1,0 +1,89 @@
+% Synthetic manuscript for the ScholarFix tests. The study, the authors and the
+% references are invented. Deliberate problems, which the tests expect to be found:
+%   1. \ref{fig:missing} points to a label that does not exist.
+%   2. The label eq:balance is defined twice.
+%   3. Figure fig:unused is never referred to.
+%   4. references.bib: a malformed DOI (oedegaard2022), one DOI shared by two
+%      cited keys (nguyen2018 and nguyen2018dup), and a doi field with a URL
+%      prefix (garcia2020).
+%   5. "modelling" and "modeling" are both used.
+\documentclass[twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{siunitx}
+\usepackage{graphicx}
+\usepackage{natbib}
+\newcommand{\model}{TwoLayer}
+\newcommand{\vect}[1]{\mathbf{#1}}
+
+\title{Seasonal Mixing in a Synthetic Estuary: a \model{} Study}
+\author{Jürgen Müller \and Dónal Ó Briain \and Lucía García \and Kari Ødegaard}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We estimate the vertical mixing time $\tau$ in a synthetic estuary with the \model{}
+box model. The posterior mean is $\tau = \SI{3.2}{\day}$ in summer and
+\SI{1.1}{\day} in winter, and the mean current is \SI{0.3}{\metre\per\second}.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+Vertical mixing controls the exchange of salt between the layers of an estuary
+\citep{mueller2019, obriain2020}. Box models are cheap to run \citep{garcia2020} and
+have been used for decades \citep{hansen1965}. Mixing times of a few days are common
+\citep{nguyen2018, nguyen2018dup}, although fjords mix more slowly \citep{oedegaard2022}.
+Section~\ref{sec:methods} describes the model and Section~\ref{sec:results} the results.
+
+\section{Methods}\label{sec:methods}
+The salinity $S_i$ of layer $i$ evolves as
+\begin{equation}
+  V_i \frac{\mathrm{d} S_i}{\mathrm{d} t} = Q (S_0 - S_i) + \frac{V_i}{\tau} (S_j - S_i),
+  \label{eq:balance}
+\end{equation}
+where $Q$ is the river discharge in \si{\cubic\metre\per\second}, $V_i$ the volume of
+layer $i$ and $\tau$ the mixing time. Equation~\eqref{eq:balance} is solved with a
+time step of \SI{10}{\minute}. The modelling follows earlier work, and the modeling
+choices are listed in Table~\ref{tab:params}.
+
+\begin{table}
+  \caption{Prior distributions of the parameters $\alpha$, $\beta$ and $\tau$.}
+  \label{tab:params}
+  \begin{tabular}{lcc}
+    Parameter & Prior & Units \\
+    $\alpha$ & $\mathcal{N}(0, 1)$ & -- \\
+    $\tau$ & $\Gamma(2, 1)$ & \si{\day} \\
+  \end{tabular}
+\end{table}
+
+\section{Results}\label{sec:results}
+Figure~\ref{fig:posterior} shows the posterior of $\tau$, and Figure~\ref{fig:missing}
+compares it with the prior. The flux $F = \alpha \Delta S$ follows from
+\begin{equation}
+  F = \alpha \, \Delta S, \label{eq:balance}
+\end{equation}
+with $\alpha \approx 10^{-3}$.
+
+\begin{figure}
+  \includegraphics[width=\linewidth]{posterior.pdf}
+  \caption{Posterior distribution of the mixing time $\tau$ in each season.}
+  \label{fig:posterior}
+\end{figure}
+
+\begin{figure}
+  \includegraphics[width=\linewidth]{unused.pdf}
+  \caption{Salinity profiles at the three stations.}
+  \label{fig:unused}
+\end{figure}
+
+\section{Conclusion}
+The \model{} model reproduces the seasonal cycle of mixing.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\section{Derivation of the balance}\label{app:derivation}
+Integrating the salt balance over a tidal cycle gives Equation~\eqref{eq:balance}.
+
+\end{document}

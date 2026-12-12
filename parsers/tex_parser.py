@@ -166,13 +166,47 @@ def _label_appendices(body: str) -> str:
 
 
 def _title_commands(preamble: str) -> str:
-    """Only the ``\\title``, ``\\author`` and ``\\date`` commands of the preamble."""
+    """Only the ``\\title``, ``\\author`` and ``\\date`` commands of the preamble.
+
+    An empty ``\\date`` is added when there is none, so that ``\\maketitle`` does not
+    print today's date as if it were part of the manuscript.
+    """
     commands = []
     for match in re.finditer(r"\\(?:title|author|date)\s*(?:\[[^\]]*\])?\s*(?=\{)", preamble):
         close = _closing_brace(preamble, match.end())
         if close != -1:
             commands.append(preamble[match.start() : close + 1])
+    if not any(command.startswith("\\date") for command in commands):
+        commands.append("\\date{}")
     return "\n".join(commands) + "\n"
+
+
+def _unit_text(units: str) -> str:
+    """``\\metre\\per\\second`` as "metre per second"; literal units are kept."""
+    words = re.sub(r"\\([A-Za-z]+)", r" \1 ", units)
+    return " ".join(words.replace("{", " ").replace("}", " ").split())
+
+
+def expand_siunitx(body: str) -> str:
+    """Write ``\\SI{3.2}{\\metre}``, ``\\qty``, ``\\si``, ``\\unit`` and ``\\num`` as plain text."""
+    body = re.sub(
+        r"\\(?:SIrange|qtyrange)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}\s*\{([^{}]*)\}\s*"
+        r"\{((?:[^{}]|\{[^{}]*\})*)\}",
+        lambda m: f"{m.group(1)}\u2013{m.group(2)} {_unit_text(m.group(3))}",
+        body,
+    )
+    body = re.sub(
+        r"\\(?:SI|qty)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}\s*(?:\[[^\]]*\])?\s*"
+        r"\{((?:[^{}]|\{[^{}]*\})*)\}",
+        lambda m: f"{m.group(1)} {_unit_text(m.group(2))}",
+        body,
+    )
+    body = re.sub(
+        r"\\(?:si|unit)\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+        lambda m: _unit_text(m.group(1)),
+        body,
+    )
+    return re.sub(r"\\num\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}", r"\1", body)
 
 
 def _bibliography_text(bibliography: str) -> str:
@@ -239,6 +273,7 @@ def extract_tex(source: str) -> TexExtraction:
     body, expanded = expand_text_macros(body, macros)
     front, _count = expand_text_macros(_title_commands(preamble), macros)
 
+    body = expand_siunitx(body)
     body = re.sub(r"\\begin\{abstract\}", r"\\section*{Abstract}", body)
     body = body.replace("\\end{abstract}", "")
     body = _label_appendices(body)

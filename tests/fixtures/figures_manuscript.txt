@@ -1,0 +1,50 @@
+Figures and Tables in a Synthetic Study
+
+List of Figures
+Figure 1. Study area .................... 3
+Figure 2. Posterior distributions ....... 5
+
+Abstract
+
+We study a synthetic estuary. Every result and reference here is invented for testing.
+
+1 Introduction
+
+The study area is shown in Figure 1, and the stations are listed in Table 1. Earlier work used a similar design (see Fig. 5 of Smith et al. (2020) and [2, Fig. 7]). Supplementary Figure 9 and Fig. S3 give further detail.
+
+2 Methods
+
+The salt balance is
+
+[equation] (1)
+
+and the flux is
+
+[equation] (2)
+
+with the closure
+
+[equation] (3)
+
+Equations (1)–(3) are solved together. Figures 2 and 3 show the posterior distributions, and Fig. 6 compares the seasons. The drag law in Eq. (7) is taken from the literature.
+
+Figure 1. Map of the synthetic estuary and its three stations.
+
+Figure 2: Posterior distributions of the mixing time in summer.
+
+Figure 4. Salinity profiles at station B.
+
+Figure 4. Temperature profiles at station C.
+
+Table 1. Station positions and depths.
+
+Table 2. Prior distributions of the parameters.
+
+3 Results
+
+Mixing is faster in winter.
+
+References
+
+[1] A. Author, A synthetic study, J. Synth. Res. 1 (2020) 1–10. doi:10.5555/synth.0001
+[2] B. Author, Another synthetic study, J. Synth. Res. 2 (2021) 11–20. https://doi.org/10.5555/synth.0002
