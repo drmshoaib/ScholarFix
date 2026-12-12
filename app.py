@@ -256,11 +256,30 @@ def refresh_findings() -> None:
     )
 
 
+# Characters that Markdown or Streamlit's Markdown gives a meaning: emphasis, code, links and
+# images, HTML and autolinks, headings, lists, tables, strikethrough, LaTeX, and the
+# :colour[...] and :emoji: directives.
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#+!|~$:])")
+
+
+def md_text(value: object) -> str:
+    """``value`` as literal text inside Markdown (st.write, st.markdown, st.error, labels).
+
+    A backslash goes before each special character, so a file name, .bib key or email
+    address cannot add a link, a remote image, colour or LaTeX to the page (SEC-12). Full
+    stops and hyphens are left alone so names read normally; line breaks become spaces.
+    """
+    text = " ".join(str(value).splitlines())
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+
+
 def upload_problem(kind: str, name: str, detail: int = 0) -> tuple[str, str]:
     """What to tell the author when a file cannot be checked: ``(level, message)``.
 
-    Each message says what happened and what to do next.
+    Each message says what happened and what to do next. The message is Markdown, with the
+    file name escaped.
     """
+    name = md_text(name)
     if kind == "too_large":
         return "error", (
             f"{name} is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB, which is more than "
@@ -328,7 +347,7 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
     problem: tuple[str, int] | None = None
     holder = st.empty()
     # Outside a running app (bare mode, as in tests) the status container is None.
-    with holder.status(f"Reading {label or name}", expanded=True) as status:
+    with holder.status(f"Reading {md_text(label or name)}", expanded=True) as status:
         st.write("Extracting the text...")
         try:
             raw_text, check_text = extract_document(name, data)
@@ -793,7 +812,7 @@ def render_account_menu() -> None:
         history = store.history(email, limit=8)
     except DatabaseUnavailable:
         with st.popover("Account", use_container_width=True):
-            st.caption(f"Signed in as {email}")
+            st.caption(f"Signed in as {md_text(email)}")
             st.warning(
                 "Your account cannot be reached just now. The checks and the report still "
                 "work; please try again in a minute."
@@ -803,7 +822,7 @@ def render_account_menu() -> None:
         return
 
     with st.popover(f"{balance:,} words left", use_container_width=True):
-        st.caption(f"Signed in as {email}")
+        st.caption(f"Signed in as {md_text(email)}")
         st.write(
             "Checks and reports are free. A rewrite uses one word of your allowance for "
             "each word rewritten."
@@ -1416,7 +1435,7 @@ def render_finding_feedback(finding, widget_key: str) -> None:
 def render_bib_control() -> None:
     """Let the author check citations against a .bib file."""
     if st.session_state.bib_name:
-        st.write(f"Checking against **{st.session_state.bib_name}**.")
+        st.write(f"Checking against **{md_text(st.session_state.bib_name)}**.")
         st.button("Remove this file", on_click=remove_bib)
         return
 
@@ -1557,7 +1576,7 @@ def render_reference_control() -> None:
     if results and all(result.status == REFERENCE_ERROR for result in results):
         st.error(SERVICE_MESSAGES["crossref"])
         if DEV_MODE:
-            st.caption(f"Developer detail: {results[0].detail}")
+            st.caption(f"Developer detail: {md_text(results[0].detail)}")
         return
     st.session_state.reference_results = results
     refresh_findings()
@@ -1727,7 +1746,7 @@ def render_checks_overview(open_by_default: bool) -> None:
     with st.expander("What we checked", expanded=open_by_default):
         for name, result, was_run in checks_overview(st.session_state, metrics):
             status = "Done" if was_run else "Not run"
-            st.markdown(f"**{name}** ({status}). {result}")
+            st.markdown(f"**{name}** ({status}). {md_text(result)}")
 
 
 def render_report_step() -> None:
@@ -1955,7 +1974,7 @@ def _rewrite_with_reservation(
         else:
             st.error(REWRITE_UNAVAILABLE if exc.kind == "unavailable" else REWRITE_FAILED)
         if DEV_MODE:
-            st.caption(f"Developer detail: {exc}")
+            st.caption(f"Developer detail: {md_text(exc)}")
         return
     progress.empty()
 
@@ -1978,7 +1997,8 @@ def _rewrite_with_reservation(
         )
         st.error(REWRITE_UNAVAILABLE if "unavailable" in failures else REWRITE_FAILED)
         if DEV_MODE and failures:
-            st.caption(f"Developer detail: {next(item.error for item in items if item.failure)}")
+            detail = next(item.error for item in items if item.failure)
+            st.caption(f"Developer detail: {md_text(detail)}")
         return
 
     # Only rewrites that passed the checks are charged; the words reserved for failed and

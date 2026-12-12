@@ -182,11 +182,8 @@ def test_export_step_escapes_section_and_file_names(app_test) -> None:
     assert_escaped(html_bodies(at))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-12: summary lines with .bib keys are rendered as Markdown (remote images, links)",
-)
 def test_summary_lines_from_the_bib_file_are_not_rendered_as_markdown(app_test) -> None:
+    """SEC-12: .bib keys in the "What we checked" panel are shown as text."""
     bib = (
         "@article{![x](https://tracker.invalid/p.png),\n title={T}, author={A}, year={2020},"
         " journal={J}}\n@article{a, title={T}, author={B}, year={2020}, journal={J}}"
@@ -197,6 +194,37 @@ def test_summary_lines_from_the_bib_file_are_not_rendered_as_markdown(app_test) 
 
     rendered_markdown = [element.value for element in at.markdown]
     assert not any("![x](https://tracker.invalid" in value for value in rendered_markdown)
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("![x](https://tracker.invalid/p.png)", r"\!\[x\]\(https\://tracker.invalid/p.png\)"),
+        ("[click](javascript:alert(1))", r"\[click\]\(javascript\:alert\(1\)\)"),
+        ("<https://tracker.invalid>", r"\<https\://tracker.invalid\>"),
+        (":red[big] $x^2$ **b** `c` ~s~ # h | t", None),
+        ("first line\n# heading", r"first line \# heading"),
+        ("chapter-2.final.pdf", "chapter-2.final.pdf"),
+        ("a_b@example.com", r"a\_b@example.com"),
+    ],
+)
+def test_markdown_text_is_escaped(value: str, shown: str | None) -> None:
+    escaped = app.md_text(value)
+
+    if shown is not None:
+        assert escaped == shown
+    for special in "[]()<>*`~$:#|_!":
+        assert special not in escaped.replace("\\" + special, "")
+
+
+def test_a_hostile_file_name_is_not_rendered_as_markdown() -> None:
+    """SEC-12: the name of a file that cannot be read appears in the message as text."""
+    name = "![x](https://tracker.invalid/p.png).pdf"
+    level, message = app.upload_problem("unreadable", name)
+
+    assert level == "error"
+    assert "![x](https://tracker.invalid" not in message
+    assert "tracker.invalid/p.png" in message
 
 
 def test_unknown_page_parameter_does_not_reach_the_file_system(app_test) -> None:
