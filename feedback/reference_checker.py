@@ -81,6 +81,22 @@ _NOT_INDEXED_RE = re.compile(
     r"in preparation|submitted|unpublished|https?://(?!(?:dx\.)?doi\.org)",
     flags=re.IGNORECASE,
 )
+# Longest piece of one reference kept; a search sends at most 400 characters of it.
+MAX_ENTRY_CHARS = 600
+# Headings of material that can follow a reference list (SEC-21).
+_BACK_MATTER_HEADING_RE = re.compile(
+    r"(?:§+\s*)?(?:(?:\d{1,2}|[A-Z])(?:\.\d{1,2})*\.?\s+)?"
+    r"(?:appendix|appendices|supplementary|supporting information|acknowledge?ments?"
+    r"|author notes?|notes|footnotes|endnotes|author contributions?|author information"
+    r"|funding|conflicts? of interest|competing interests?|declarations?|data availability"
+    r"|code availability|ethics|abbreviations|figure (?:captions|legends)|tables|figures"
+    r"|biograph(?:y|ies)|about the authors?)\b",
+    flags=re.IGNORECASE,
+)
+# How an author-led entry opens: "Smith, J.", "Smith J,", "Smith JA.", "Smith and".
+_ENTRY_OPENING_RE = re.compile(
+    r"[A-ZÀ-Þ][\w'’\-]+(?:,\s+[A-ZÀ-Þ]|\s+[A-Z]{1,3}[,.\s]|\s+(?:and|&)\s)"
+)
 _NOT_INDEXED_TYPES = {
     "book", "booklet", "phdthesis", "mastersthesis", "thesis", "techreport", "report", "misc",
     "online", "manual", "unpublished", "software", "dataset", "patent",
@@ -174,15 +190,48 @@ def references_from_bibitems(source: str) -> list[Reference]:
     return references
 
 
+def _looks_like_reference(block: str) -> bool:
+    """Whether a paragraph after the first entry of an unnumbered list can be a reference.
+
+    An entry has a year (or "n.d."), a DOI, or opens like one ("Smith, J.", "Smith and").
+    A heading or a paragraph of prose does not, and ends the list.
+    """
+    block = block.strip()
+    if _BACK_MATTER_HEADING_RE.match(block):
+        return False
+    return bool(
+        _YEAR_RE.search(block)
+        or re.search(r"\bn\.\s?d\.", block)
+        or _DOI_RE.search(block)
+        or _ENTRY_OPENING_RE.match(block)
+    )
+
+
 def references_from_text(reference_list: str) -> list[Reference]:
     """References from the plain text of a reference list.
 
     Numbered lists are split at their numbers. Unnumbered lists are split at
     blank lines, or failing that at lines that look like the start of an entry.
+
+    Only reference text may be sent to Crossref (SEC-21), so what follows the list is cut off
+    even when no recognised heading marks it: the last numbered entry ends at its first blank
+    line, an unnumbered list ends at the first paragraph that cannot be a reference, and each
+    entry is cut to ``MAX_ENTRY_CHARS``.
     """
+    entries = reference_entries(reference_list)
+    numbered = bool(entries) and not entries[0][0].startswith("Reference ")
+    if numbered:
+        label, body = entries[-1]
+        entries[-1] = (label, re.split(r"\n[ \t]*\n", body.strip("\n"), maxsplit=1)[0])
+    else:
+        for index, (_label, body) in enumerate(entries):
+            if index and not _looks_like_reference(body):
+                entries = entries[:index]
+                break
+
     references = []
-    for label, body in reference_entries(reference_list):
-        text = " ".join(body.split())
+    for label, body in entries:
+        text = " ".join(body.split())[:MAX_ENTRY_CHARS]
         if len(text.split()) >= 4:
             references.append(Reference(label=label, text=text, doi=_clean_doi(text)))
     return references

@@ -103,10 +103,6 @@ def test_books_theses_and_preprints_are_not_sent() -> None:
     assert fetch.urls == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-21: the last reference runs to the end of the text, so following text is sent",
-)
 def test_text_after_the_reference_list_is_not_sent() -> None:
     manuscript = (
         "Body text cites [1] and [2].\n\nReferences\n"
@@ -119,6 +115,52 @@ def test_text_after_the_reference_list_is_not_sent() -> None:
 
     assert len(references) == 2
     assert all("Participant" not in reference.text for reference in references)
+
+
+NUMBERED_LIST = (
+    "Body text cites [1] and [2].\n\nReferences\n"
+    "[1] Smith, J. A study of tides. Journal of Estuaries 12, 2020.\n"
+    "[2] Jones, B. Mixing in estuaries. Ocean Letters 3, 2019.\n\n"
+)
+AUTHOR_YEAR_LIST = (
+    "Tides were studied (Smith, 2020; Jones, 2019).\n\nReferences\n\n"
+    "Smith, J. 2020. A study of tides. Journal of Estuaries 12.\n\n"
+    "Jones, B. 2019. Mixing in estuaries. Ocean Letters 3.\n\n"
+)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "Author notes\n\nParticipant 17 reported symptoms after the second dose in 2021.\n",
+        "Acknowledgements\n\nWe thank Participant 17 and the clinic staff for their time.\n",
+        "5.2 Further results\n\nParticipant 17 reported symptoms after the second dose.\n",
+        "Participant 17 reported symptoms after the second dose, as noted by the nurse.\n",
+    ],
+    ids=["author-notes", "acknowledgements", "numbered-heading", "no-heading"],
+)
+@pytest.mark.parametrize(
+    "reference_list", [NUMBERED_LIST, AUTHOR_YEAR_LIST], ids=["numbered", "author-year"]
+)
+def test_unheaded_or_unusual_material_after_the_list_is_not_sent(reference_list, after) -> None:
+    """SEC-21: what follows the last reference stays on the server, with or without a heading
+    that the reference-list splitter recognises."""
+    fetch = FetchRecorder()
+
+    references = collect_references(reference_list + after)
+    verify_references(references, fetch)
+
+    assert len(references) == 2
+    assert all("Participant" not in reference.text for reference in references)
+    assert fetch.urls and all("Participant" not in url for url in fetch.urls)
+
+
+def test_each_reference_is_cut_to_a_bounded_length() -> None:
+    long_entry = "[1] Smith, J. A study of tides. " + "Journal of Estuaries volume 12. " * 60
+    references = references_from_text(long_entry + "\n[2] Jones, B. Mixing. Letters 3, 2019.\n")
+
+    assert len(references) == 2
+    assert all(len(reference.text) <= reference_checker.MAX_ENTRY_CHARS for reference in references)
 
 
 @pytest.mark.xfail(
