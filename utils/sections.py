@@ -108,8 +108,9 @@ def list_sections(text: str) -> list[tuple[str, str]]:
     return sections
 
 
-_LATEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
-_LATEX_ABSTRACT_RE = re.compile(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", flags=re.DOTALL)
+_LATEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]{0,500}+\])?\s*\{([^{}]*)\}")
+_ABSTRACT_BEGIN = "\\begin{abstract}"
+_ABSTRACT_END = "\\end{abstract}"
 _LATEX_BACK_MATTER_RE = re.compile(
     r"\\begin\{thebibliography\}|\\bibliography\s*\{|\\printbibliography|\\end\{document\}"
 )
@@ -123,13 +124,27 @@ def latex_body(source: str) -> str:
     return body[: back_matter.start()] if back_matter else body
 
 
+def latex_abstract(body: str) -> str:
+    """Text of the first ``abstract`` environment, stripped, or ``""``.
+
+    Found with ``str.find``: a regular expression with a lazy ``.*?`` scanned to the end of
+    the text for every ``\\begin{abstract}`` that had no ``\\end`` (SEC-1).
+    """
+    start = body.find(_ABSTRACT_BEGIN)
+    if start == -1:
+        return ""
+    start += len(_ABSTRACT_BEGIN)
+    end = body.find(_ABSTRACT_END, start)
+    return body[start:end].strip() if end != -1 else ""
+
+
 def latex_sections(source: str) -> list[tuple[str, str]]:
     """Sections of LaTeX source as ``(title, body)``, with the abstract first if present."""
     body = latex_body(source)
     sections = []
-    abstract = _LATEX_ABSTRACT_RE.search(body)
-    if abstract and abstract.group(1).strip():
-        sections.append(("Abstract", abstract.group(1).strip()))
+    abstract = latex_abstract(body)
+    if abstract:
+        sections.append(("Abstract", abstract))
 
     headings = list(_LATEX_SECTION_RE.finditer(body))
     for index, match in enumerate(headings):

@@ -160,17 +160,26 @@ HOSTILE_INPUTS = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=DeadlineExceeded,
-    reason="SEC-1: catastrophic backtracking or quadratic scans in the checks",
-)
 @pytest.mark.parametrize(
     ("function", "hostile"),
     [pytest.param(function, text, id=name) for name, function, text, _where in HOSTILE_INPUTS],
 )
 def test_checks_finish_quickly_on_hostile_input(function, hostile: str) -> None:
     run_within(function, hostile, DEADLINE_SECONDS)
+
+
+@pytest.mark.parametrize(
+    ("function", "hostile"),
+    [pytest.param(function, text, id=name) for name, function, text, _where in HOSTILE_INPUTS],
+)
+def test_checks_stay_linear_when_hostile_input_grows(function, hostile: str) -> None:
+    """The same inputs repeated to about 1 MB still finish in a few seconds.
+
+    A quadratic scan that passes at 12 to 210 kB would take minutes at this size, so this
+    shows that the time grows with the length of the text and not with its square.
+    """
+    text = hostile * max(1, 1_000_000 // len(hostile))
+    run_within(function, text, 5.0)
 
 
 def realistic_manuscript(characters: int) -> str:

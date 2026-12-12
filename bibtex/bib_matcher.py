@@ -8,6 +8,7 @@ duplicated, and which cited entries lack basic fields.
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import re
 import unicodedata
@@ -21,12 +22,17 @@ _FIELD_NAME_RE = re.compile(r"\s*,?\s*([A-Za-z][\w:\-]*)\s*=\s*")
 _BARE_VALUE_RE = re.compile(r"[^\s,#{}\"]+")
 _CONCAT_RE = re.compile(r"\s*#\s*")
 _NON_ENTRY_TYPES = {"comment", "string", "preamble"}
+_NEXT_ENTRY_RE = re.compile(r"\n[ \t]*@")
+# Braces, the closing parenthesis of an @type(...) entry, and escaped characters.
+_DELIMITER_RE = re.compile(r"\\.|[{})]", flags=re.DOTALL)
+_BRACE_RE = re.compile(r"\\.|[{}]", flags=re.DOTALL)
 
-_CITE_RE = re.compile(
-    r"\\(?P<cmd>[A-Za-z]*cite[A-Za-z]*)\*?(?:\s*\[[^\]]*\])*\s*\{(?P<keys>[^{}]*)\}"
-)
+# A command is found first and its arguments read only if its name contains "cite", so the
+# name is never backtracked over (SEC-1). Optional arguments are read up to 500 characters.
+_COMMAND_RE = re.compile(r"\\([A-Za-z]+)")
+_CITE_ARGUMENTS_RE = re.compile(r"\*?(?:\s*\[[^\]]{0,500}+\])*+\s*\{(?P<keys>[^{}]*)\}")
 _NON_CITING_COMMANDS = {"citestyle", "setcitestyle", "defcitealias", "bibcite"}
-_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
+_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]{0,500}+\])?\s*\{([^{}]+)\}")
 _BIB_RESOURCE_RE = re.compile(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
 
 # Fields every cited entry should carry, plus one venue field for common types.
@@ -174,25 +180,23 @@ def _surnames(names: str) -> tuple[str, ...]:
     return tuple(surnames)
 
 
-def _closing_index(text: str, start: int) -> int:
-    """Return the index closing the delimiter at ``start``, or -1 if unbalanced."""
+def _closing_index(text: str, start: int, end: int | None = None) -> int:
+    """Return the index closing the delimiter at ``start``, or -1 if unbalanced.
+
+    Only ``text[start:end]`` is searched. A backslash escapes the character after it.
+    """
     closer = "}" if text[start] == "{" else ")"
     depth = 0
-    index = start
-    while index < len(text):
-        char = text[index]
-        if char == "\\":
-            index += 2
-            continue
+    for match in _DELIMITER_RE.finditer(text, start, len(text) if end is None else end):
+        char = match.group()
         if char == "{":
             depth += 1
         elif char == "}":
             depth -= 1
             if depth == 0 and closer == "}":
-                return index
+                return match.start()
         elif char == ")" and closer == ")" and depth == 0:
-            return index
-        index += 1
+            return match.start()
     return -1
 
 
@@ -237,9 +241,31 @@ def _parse_fields(body: str) -> dict[str, str]:
     return fields
 
 
+def _brace_partners(text: str) -> dict[int, int]:
+    """The closing brace of every balanced ``{``, by position, found in one pass.
+
+    Gives the same answer as ``_closing_index`` for a brace that is not itself escaped.
+    """
+    partners: dict[int, int] = {}
+    stack: list[int] = []
+    for match in _BRACE_RE.finditer(text):
+        if match.group() == "{":
+            stack.append(match.start())
+        elif match.group() == "}" and stack:
+            partners[stack.pop()] = match.start()
+    return partners
+
+
 def parse_bibtex(text: str) -> list[BibEntry]:
-    """Parse BibTeX text into entries, keeping duplicates in file order."""
+    """Parse BibTeX text into entries, keeping duplicates in file order.
+
+    An entry whose braces do not close stops at the next line that starts with "@", so the
+    rest of the file is not lost. Closing braces are found in one pass over the file, so an
+    unbalanced entry does not cost a scan of the rest of it (SEC-1).
+    """
     text = re.sub(r"(?m)^[ \t]*%.*$", "", text)
+    partners = _brace_partners(text)
+    line_starts = [match.start() for match in _NEXT_ENTRY_RE.finditer(text)]
     entries = []
     position = 0
     while True:
@@ -247,11 +273,14 @@ def parse_bibtex(text: str) -> list[BibEntry]:
         if not start:
             break
         open_index = start.end() - 1
-        close_index = _closing_index(text, open_index)
+        following = bisect.bisect_left(line_starts, open_index)
+        limit = line_starts[following] if following < len(line_starts) else len(text)
+        if text[open_index] == "{":
+            close_index = partners.get(open_index, -1)
+        else:  # @type(...): rare, so searched only as far as the next entry
+            close_index = _closing_index(text, open_index, limit)
         if close_index == -1:
-            # Unbalanced braces: stop this entry at the next one instead of losing the rest.
-            next_entry = re.search(r"\n[ \t]*@", text[open_index:])
-            close_index = open_index + next_entry.start() if next_entry else len(text)
+            close_index = limit
         position = close_index + 1
 
         entry_type = start.group(1).lower()
@@ -277,10 +306,20 @@ def extract_cite_keys(source: str) -> Counter[str]:
     ``\\nocite{*}`` is recorded under the key ``*``.
     """
     keys: Counter[str] = Counter()
-    for match in _CITE_RE.finditer(strip_latex_comments(source)):
-        if match.group("cmd").lower() in _NON_CITING_COMMANDS:
+    source = strip_latex_comments(source)
+    position = 0
+    while command := _COMMAND_RE.search(source, position):
+        position = command.end()
+        name = command.group(1)
+        if "cite" not in name:
             continue
-        for key in match.group("keys").split(","):
+        arguments = _CITE_ARGUMENTS_RE.match(source, position)
+        if not arguments:
+            continue
+        position = arguments.end()
+        if name.lower() in _NON_CITING_COMMANDS:
+            continue
+        for key in arguments.group("keys").split(","):
             if key.strip():
                 keys[key.strip()] += 1
     return keys

@@ -36,7 +36,9 @@ _MAX_REFERENCE_NUMBER = 999
 _MAX_RANGE_SPAN = 50
 
 _NUMERIC_RE = re.compile(r"\[(\d{1,3}(?:\s*[-–—,;]\s*\d{1,3})*)\]")
-_LATEX_OPTIONAL_ARG_RE = re.compile(r"\\(?:\\|[A-Za-z@]+\*?)(?:\s*\[[^\]]*\])+")
+# Optional arguments are read up to 500 characters, so an unclosed "[" costs a bounded scan
+# rather than one to the end of the text (SEC-1).
+_LATEX_OPTIONAL_ARG_RE = re.compile(r"\\(?:\\|[A-Za-z@]++\*?)(?:\s*\[[^\]]{0,500}+\])++")
 # "x ∈ [1, 2]", "= [1, 3]" and "the interval [2, 4]" are intervals, not citations.
 _INTERVAL_CONTEXT_RE = re.compile(
     r"(?:[=∈≤≥<>×]|\\in|\b(?:interval|intervals|range|ranges|between|within))\s*$",

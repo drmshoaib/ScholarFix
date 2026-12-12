@@ -69,7 +69,9 @@ _HEADING_PREFIX = r"^[ \t]*(?:§+[ \t]*)?(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*\|?
 _HAS_WORD_CHARACTER_RE = re.compile(r"[^\W_]")
 # Over a limit by no more than this share is reported as "slightly over".
 NEAR_LIMIT_SHARE = 0.05
-_LATEX_MARKUP_RE = re.compile(r"\$[^$]*\$|(?<!\\)%.*|\\[A-Za-z@]+\*?(?:\[[^\]]*\])*")
+# Optional arguments are read up to 500 characters: an unclosed "[" must not cost a scan to
+# the end of the text for every command (SEC-1).
+_LATEX_MARKUP_RE = re.compile(r"\$[^$]*\$|(?<!\\)%.*|\\[A-Za-z@]++\*?(?:\[[^\]]{0,500}+\])*+")
 
 
 @dataclass(frozen=True)

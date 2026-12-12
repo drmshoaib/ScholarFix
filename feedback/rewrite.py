@@ -57,8 +57,16 @@ _LATEX_NON_PROSE_RE = re.compile(
     r"^\s*\\begin\{(?:equation|align|gather|multline|eqnarray|figure|table|tabular|"
     r"thebibliography|lstlisting|verbatim|tikzpicture|algorithm)\*?\}"
 )
+# Mathematics in \[...\] or \(...\) ends at the first closer, and an opener inside it ends the
+# attempt, so an unclosed opener costs a scan to the next delimiter only. Optional arguments
+# are read up to 500 characters. Both keep planning linear on hostile source (SEC-1).
 _LATEX_MARKUP_RE = re.compile(
-    r"\$[^$]*\$|\\\[.*?\\\]|\\\(.*?\\\)|(?<!\\)%.*|\\[A-Za-z@]+\*?(?:\[[^\]]*\])*", flags=re.DOTALL
+    r"\$[^$]*\$"
+    r"|\\\[(?:[^\\]|\\(?![\[\]]))*+\\\]"
+    r"|\\\((?:[^\\]|\\(?![()]))*+\\\)"
+    r"|(?<!\\)%.*"
+    r"|\\[A-Za-z@]++\*?(?:\[[^\]]{0,500}+\])*+",
+    flags=re.DOTALL,
 )
 _PROSE_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 

@@ -271,19 +271,48 @@ def _acronym_scope(body: str) -> str:
     return _NOT_PROSE_RE.sub(" ", body)
 
 
-def _is_defined(acronym: str, body: str) -> bool:
-    """Whether the text introduces the acronym, in any of the usual ways."""
-    escaped = re.escape(acronym)
-    patterns = (
-        rf"\((?:[^()]{{0,40}}[\s,;:])?(?:hereafter|henceforth|herein|here|i\.e\.|or)?[\s,]*"
-        rf"{escaped}s?\s*[),;]",
-        rf"\b{escaped}s?\s+\(",
-        rf"\b(?:called|termed|known as|referred to as|abbreviated(?: as)?|denoted(?: by)?)"
-        rf"\s+(?:the\s+)?{escaped}\b",
-        rf"^[ \t]*{escaped}s?\s*(?:[:=\u2013\u2014]|\s-\s)",
-        rf"\b{escaped}\s+(?:stands for|is short for|is an abbreviation)",
-    )
-    return any(re.search(pattern, body, flags=re.MULTILINE) for pattern in patterns)
+# The usual ways of introducing an acronym. Each pattern captures the acronym, so one pass over
+# the text finds every definition; searching the text once per acronym took minutes on a text
+# with thousands of them (SEC-1). An acronym is always a whole run of capitals here, because
+# what follows it ("s", a space, a bracket or punctuation) cannot be a capital.
+_DEFINED_BEFORE_RE = re.compile(r"\b([A-Z]{2,5})s?\s+\(")  # "FEM (finite element method)"
+_DEFINED_AFTER_WORD_RE = re.compile(
+    r"\b(?:called|termed|known as|referred to as|abbreviated(?: as)?|denoted(?: by)?)"
+    r"\s+(?:the\s+)?([A-Z]{2,5})\b"
+)
+_DEFINED_IN_LIST_RE = re.compile(
+    r"^[ \t]*([A-Z]{2,5})s?\s*(?:[:=\u2013\u2014]|\s-\s)", flags=re.MULTILINE
+)
+_DEFINED_STANDS_FOR_RE = re.compile(
+    r"\b([A-Z]{2,5})\s+(?:stands for|is short for|is an abbreviation)"
+)
+# In brackets: "finite element method (FEM)", "(hereafter FEM)", "(see text; FEM)". The text
+# between "(" and the acronym must match _BRACKET_LEAD_RE.
+_BRACKET_GROUP_RE = re.compile(r"\(([^()]*)")
+_ACRONYM_THEN_CLOSE_RE = re.compile(r"(?=([A-Z]{2,5})s?\s*[),;])")
+_BRACKET_LEAD_RE = re.compile(
+    r"(?:[^()]{0,40}[\s,;:])?(?:hereafter|henceforth|herein|here|i\.e\.|or)?[\s,]*"
+)
+
+
+def _defined_acronyms(body: str) -> set[str]:
+    """Acronyms the text introduces, in any of the usual ways."""
+    defined: set[str] = set()
+    for pattern in (
+        _DEFINED_BEFORE_RE,
+        _DEFINED_AFTER_WORD_RE,
+        _DEFINED_IN_LIST_RE,
+        _DEFINED_STANDS_FOR_RE,
+    ):
+        defined.update(match.group(1) for match in pattern.finditer(body))
+    for group in _BRACKET_GROUP_RE.finditer(body):
+        start, end = group.start(1), group.end(1)
+        # The character after the group is ")" or "(" (or the end), so it is included: ")"
+        # can close the definition.
+        for candidate in _ACRONYM_THEN_CLOSE_RE.finditer(body, start, min(end + 1, len(body))):
+            if _BRACKET_LEAD_RE.fullmatch(body, start, candidate.start()):
+                defined.add(candidate.group(1))
+    return defined
 
 
 def latex_defined_acronyms(source: str) -> set[str]:
@@ -312,6 +341,7 @@ def acronym_finding(body: str, defined: set[str] | None = None) -> Finding | Non
             continue  # an upper-case heading, not an acronym
         counts.update(match.group().rstrip("s") for match in _ACRONYM_RE.finditer(line))
 
+    introduced = _defined_acronyms(body) if counts else set()
     undefined = [
         acronym
         for acronym, count in counts.items()
@@ -321,7 +351,7 @@ def acronym_finding(body: str, defined: set[str] | None = None) -> Finding | Non
         and acronym not in _CAPITALISED_WORDS
         and acronym not in (defined or set())
         and not _ROMAN_NUMERAL_RE.match(acronym)
-        and not _is_defined(acronym, body)
+        and acronym not in introduced
     ]
     if not undefined:
         return None
