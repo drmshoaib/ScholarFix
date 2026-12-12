@@ -1,0 +1,118 @@
+"""QA: the main flows through the running app, and how it behaves when a service fails.
+
+Streamlit's AppTest runs app.py in-process. Sign-in is the development account, Stripe is
+off, and OpenAI and Crossref are never called.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("SCHOLARFIX_DB_PATH", os.path.join(tempfile.mkdtemp(), "ledger.db"))
+
+import pytest  # noqa: E402
+
+import app  # noqa: E402
+import config  # noqa: E402
+from accounts.store import AccountStore  # noqa: E402
+
+testing = pytest.importorskip("streamlit.testing.v1")
+
+
+@pytest.fixture
+def app_test(tmp_path: Path, monkeypatch):
+    import streamlit as st
+
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "ledger.db")
+    monkeypatch.setattr(config, "DATABASE_URL", "")
+    monkeypatch.setattr(config, "DEV_MODE", True)
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "")
+    st.cache_resource.clear()
+    st.cache_data.clear()
+
+    def build():
+        return testing.AppTest.from_file(str(app.__file__), default_timeout=60)
+
+    yield build
+    st.cache_resource.clear()
+
+
+def click(at, label: str):
+    matches = [button for button in at.button if button.label == label]
+    assert matches, f"no button labelled {label!r}"
+    return matches[0].click().run()
+
+
+def html_bodies(at) -> str:
+    return "\n".join(element.proto.body for element in at.get("html"))
+
+
+def test_sample_paper_report_improve_and_export(app_test) -> None:
+    at = app_test().run()
+    assert not at.exception
+
+    at = click(at, "Try the sample paper")
+    assert not at.exception
+    assert at.session_state.file_name == app.SAMPLE_NAME
+    assert "to fix before you submit" in html_bodies(at)
+
+    at = click(at, "2. Improve the writing")
+    assert not at.exception
+    assert "Suggest a rewrite" in [button.label for button in at.button]
+
+    at = click(at, "3. Download")
+    assert not at.exception
+    assert "No rewrite yet" in html_bodies(at)
+
+
+def test_new_document_returns_to_the_landing_page(app_test) -> None:
+    at = click(app_test().run(), "Try the sample paper")
+
+    at = click(at, "New document")
+
+    assert not at.exception
+    assert not at.session_state.raw_text
+    assert "Find the problems" in html_bodies(at)
+
+
+def test_cancelled_payment_is_reported_and_credits_nothing(app_test, tmp_path: Path) -> None:
+    at = app_test()
+    at.query_params["checkout"] = "cancelled"
+    at.run()
+
+    assert not at.exception
+    assert any("cancelled" in element.value for element in at.info)
+    assert AccountStore(tmp_path / "ledger.db").balance(app.DEV_EMAIL) == config.FREE_TRIAL_WORDS
+
+
+def test_rewrite_with_openai_unavailable_charges_nothing(tmp_path: Path, monkeypatch) -> None:
+    """No API key: the rewrite fails with a message and the balance is untouched."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    store = AccountStore(tmp_path / "ledger.db")
+    store.add_words("author@example.com", 1_000, "Purchase")
+    app.init_session_state()
+    monkeypatch.setitem(app.st.session_state, "is_latex", False)
+    monkeypatch.setattr(app, "account_store", lambda: store)
+    monkeypatch.setattr(app, "current_email", lambda: "author@example.com")
+    section = "\n\n".join([" ".join(["word"] * 50) + "."] * 3)
+
+    app.run_rewrite("Results", section, "Neutral", "Specialists in my field", "Light")
+
+    assert store.balance("author@example.com") == 1_000
+    assert app.st.session_state.rewrite_items == []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA-2: when the account database cannot be opened, every page fails",
+)
+def test_free_checks_still_work_when_the_database_is_down(app_test, monkeypatch) -> None:
+    """A database outage should cost sign-in and rewrites, not the free report."""
+    monkeypatch.setattr(config, "DATABASE_URL", "postgresql://user:pw@unreachable.invalid/db")
+
+    at = app_test().run()
+
+    assert not at.exception
+    assert "Find the problems" in html_bodies(at)
