@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.util
 from datetime import datetime
+from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     HRFlowable,
     Image,
@@ -171,11 +176,69 @@ def generate_report_pdf(
     return buffer.getvalue()
 
 
+# Serif TrueType fonts that cover Latin Extended, Greek and common mathematical symbols, as
+# (regular, bold, italic) file names, looked for in each folder in turn. The built-in Times
+# font covers Western European letters only, so names such as Łukasiewicz or Erdős would lose
+# letters. A font placed in assets/fonts is used first.
+_SERIF_FONT_FILES = (
+    ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf"),
+    ("LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf"),
+    ("NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf"),
+    ("Times New Roman.ttf", "Times New Roman Bold.ttf", "Times New Roman Italic.ttf"),
+)
+_BUILT_IN_SERIF = ("Times-Roman", "Times-Bold", "Times-Italic")
+
+
+def _font_folders() -> list[Path]:
+    folders = [ASSETS_DIR / "fonts"]
+    matplotlib = importlib.util.find_spec("matplotlib")
+    if matplotlib and matplotlib.origin:
+        folders.append(Path(matplotlib.origin).parent / "mpl-data" / "fonts" / "ttf")
+    folders += [
+        Path("/usr/share/fonts/truetype/dejavu"),
+        Path("/usr/share/fonts/dejavu"),
+        Path("/usr/share/fonts/truetype/liberation"),
+        Path("/usr/share/fonts/truetype/noto"),
+        Path("/System/Library/Fonts/Supplemental"),
+    ]
+    return folders
+
+
+@lru_cache(maxsize=1)
+def unicode_serif_fonts() -> tuple[str, str, str]:
+    """Register a Unicode serif font and return its (regular, bold, italic) names.
+
+    Falls back to the built-in Times fonts when no suitable font file is found.
+    """
+    for folder in _font_folders():
+        for files in _SERIF_FONT_FILES:
+            paths = [folder / name for name in files]
+            if not paths[0].is_file():
+                continue
+            names = []
+            for style, path in zip(("Regular", "Bold", "Italic"), paths, strict=True):
+                source = path if path.is_file() else paths[0]
+                name = f"ScholarFixSerif-{style}"
+                try:
+                    pdfmetrics.registerFont(TTFont(name, str(source)))
+                except Exception:
+                    break
+                names.append(name)
+            if len(names) == 3:
+                return names[0], names[1], names[2]
+    return _BUILT_IN_SERIF
+
+
 def generate_clean_rewrite_pdf(
     rewritten_text: str,
     title: str = "ScholarFix Clean Academic Draft",
 ) -> bytes:
-    """Generate a clean academic rewrite PDF and return its bytes."""
+    """Generate a clean academic rewrite PDF and return its bytes.
+
+    Uses a Unicode serif font when one is available, so Greek letters, mathematical symbols
+    and accented names come through.
+    """
+    regular_font, bold_font, italic_font = unicode_serif_fonts()
     buffer = BytesIO()
 
     doc = SimpleDocTemplate(
@@ -191,14 +254,14 @@ def generate_clean_rewrite_pdf(
     styles = getSampleStyleSheet()
 
     title_style = styles["Heading1"]
-    title_style.fontName = "Times-Bold"
+    title_style.fontName = bold_font
     title_style.fontSize = 18
     title_style.spaceAfter = 18
 
     body_style = ParagraphStyle(
         name="AcademicBody",
         parent=styles["Normal"],
-        fontName="Times-Roman",
+        fontName=regular_font,
         fontSize=12,
         leading=16,
         spaceAfter=12,
@@ -207,7 +270,7 @@ def generate_clean_rewrite_pdf(
     meta_style = ParagraphStyle(
         name="MetaStyle",
         parent=styles["Normal"],
-        fontName="Times-Italic",
+        fontName=italic_font,
         fontSize=10,
         textColor=colors.grey,
         spaceAfter=12,

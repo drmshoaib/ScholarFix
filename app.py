@@ -141,6 +141,15 @@ REWRITE_AMOUNTS = {
     "Moderate": (0.4, "Also restructure sentences that are long or hard to follow."),
     "Substantial": (0.6, "Restructure sentences and reorder them within paragraphs for flow."),
 }
+REWRITE_UNAVAILABLE = (
+    "Rewriting is temporarily unavailable. No words have been used. Please try again later."
+)
+REWRITE_FAILED = (
+    "We could not produce a rewrite just now. No words have been used. "
+    "Please try again in a moment."
+)
+# Failures of the service rather than of a rewrite's checks (see feedback.rewrite.REASONS).
+REWRITE_SERVICE_FAILURES = {"unavailable", "service", "stopped", "request", "unexpected"}
 
 st.set_page_config(
     page_title=APP_NAME,
@@ -1566,15 +1575,26 @@ def rewrite_choices() -> dict[str, str]:
 
 
 def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) -> None:
-    """Rewrite the chosen part and store the result."""
+    """Rewrite the chosen part, charge for the checked rewrites only, and store the result."""
+    # Imported here so that this change stays inside run_rewrite; move them to the top on merge.
+    from config import REWRITE_MAX_WORDS_PER_REQUEST
+    from feedback.rewrite import rewrite_usage, words_needed
+
     latex = st.session_state.is_latex
+    section = label.split(" (")[0]
     passages = plan_latex_passages(text) if latex else plan_passages(text)
-    passages, was_cut = limit_passages(passages, REWRITE_MAX_CHARS)
+    passages, was_cut = limit_passages(passages, REWRITE_MAX_CHARS, REWRITE_MAX_WORDS_PER_REQUEST)
     temperature, instruction = REWRITE_AMOUNTS[amount]
 
+    needed = words_needed(passages)
+    if not needed:
+        st.warning("This part has no paragraphs of prose long enough to rewrite.")
+        return
+
+    # The allowance is checked before anything is sent, so a rewrite that cannot be paid for
+    # costs nothing.
     email = current_email()
     store = account_store()
-    needed = sum(len(text.split()) for text, rewritable in passages if rewritable)
     balance = store.balance(email)
     if needed > balance:
         st.warning(
@@ -1593,48 +1613,56 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             temperature=temperature,
             model=OPENAI_MODEL,
             latex=latex,
+            allowance=balance,
             on_progress=lambda done, total: progress.progress(
                 done / total, text=f"Rewritten {done} of {total} paragraphs"
             ),
         )
     except RewriteError as exc:
-        items, error = [], str(exc)
-    else:
-        failures = [item.error for item in items if item.error]
-        error = failures[0] if failures and not any(item.changed for item in items) else ""
+        progress.empty()
+        LOGGER.warning("Rewrite did not start: %s", exc.kind)
+        if exc.kind == "credit":
+            st.warning("You do not have enough words left for this part.")
+        else:
+            st.error(REWRITE_UNAVAILABLE if exc.kind == "unavailable" else REWRITE_FAILED)
+        if DEV_MODE:
+            st.caption(f"Developer detail: {exc}")
+        return
     progress.empty()
 
-    if error or not items:
-        st.error("We could not produce a rewrite just now. Please try again in a moment.")
-        if DEV_MODE and error:
-            st.caption(f"Developer detail: {error}")
+    usage = rewrite_usage(items, OPENAI_MODEL)
+    failures = [item.failure for item in items if item.failure]
+    # Analytics: the usage record and events go here and below; see docs/work/C-rewriting.md.
+    if not usage.passages_rewritten and set(failures) <= REWRITE_SERVICE_FAILURES:
+        LOGGER.warning("Rewrite failed: %s", ", ".join(sorted(set(failures))))
+        st.error(REWRITE_UNAVAILABLE if "unavailable" in failures else REWRITE_FAILED)
+        if DEV_MODE:
+            st.caption(f"Developer detail: {next(item.error for item in items if item.failure)}")
         return
 
+    # Only rewrites that passed the checks are charged. Failed and rejected passages are free.
+    charged = min(usage.words_charged, store.balance(email))
+    remaining = store.charge(email, charged, f"Rewrite: {section}")
     notes = []
     if was_cut:
         notes.append(
-            f"This part is longer than one request covers ({REWRITE_MAX_CHARS:,} characters), "
-            "so only the beginning was rewritten."
+            f"This part is longer than one rewrite covers ({REWRITE_MAX_CHARS:,} characters or "
+            f"{REWRITE_MAX_WORDS_PER_REQUEST:,} words), so only the beginning was rewritten."
         )
-    failed = sum(bool(item.error) for item in items)
-    if failed:
+    if failures:
+        count = len(failures)
         notes.append(
-            f"{failed} {'paragraph' if failed == 1 else 'paragraphs'} could not be rewritten "
-            "and were left as written."
+            f"{count} {'paragraph was' if count == 1 else 'paragraphs were'} kept as written "
+            "and not charged."
         )
-    # Charge for the passages that were rewritten; a failed passage costs nothing.
-    used = sum(
-        len(text.split())
-        for item, (text, rewritable) in zip(items, passages, strict=True)
-        if rewritable and not item.error
-    )
-    remaining = store.charge(
-        email, min(used, store.balance(email)), f"Rewrite: {label.split(' (')[0]}"
-    )
-    notes.append(f"{used:,} words used; {remaining:,} left.")
+    if "unavailable" in failures:
+        notes.append("Rewriting became temporarily unavailable part of the way through.")
+    elif "stopped" in failures:
+        notes.append("The rewriting service stopped responding part of the way through.")
+    notes.append(f"{charged:,} words used; {remaining:,} left.")
     st.session_state.rewrite_items = items
     st.session_state.rewrite_accepted = [item.changed for item in items]
-    st.session_state.rewrite_section = label.split(" (")[0]
+    st.session_state.rewrite_section = section
     st.session_state.rewrite_note = " ".join(notes)
     st.session_state.rewrite_run += 1
 
@@ -1652,6 +1680,18 @@ def render_rewrite_review() -> None:
     )
     if st.session_state.rewrite_note:
         st.info(st.session_state.rewrite_note)
+    not_rewritten = [item for item in items if item.failure]
+    if not_rewritten:
+        count = len(not_rewritten)
+        with st.expander(
+            f"{count} {'paragraph was' if count == 1 else 'paragraphs were'} not rewritten"
+        ):
+            for item in not_rewritten:
+                words = item.original.split()
+                opening = escape(" ".join(words[:12])) + ("&hellip;" if len(words) > 12 else "")
+                st.html(
+                    f'<div class="note">&ldquo;{opening}&rdquo;: {escape(item.reason)}.</div>'
+                )
     if not changed:
         st.write("The rewrite made no changes to this part.")
         return
