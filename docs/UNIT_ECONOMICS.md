@@ -2,7 +2,7 @@
 
 12 December 2026. Prices change; check the sources before setting or changing a price.
 
-A rewrite is charged at one word of allowance for each word of the original passage that was rewritten and passed the checks. Failed and rejected passages are not charged. Words are counted by splitting on whitespace, so in LaTeX a command such as `\cite{smith2020}` counts as one word. The free trial is 1,000 words per new account (`FREE_TRIAL_WORDS`). The packs in `assets/billing_plans.json` are 10,000 and 50,000 words; their prices live in Stripe and are not yet set.
+A rewrite is charged at one word of allowance for each word of the original passage that was rewritten and passed the checks. Failed and rejected passages are not charged. Words are counted by splitting on whitespace, so in LaTeX a command such as `\cite{smith2020}` counts as one word, but a passage is never charged less than one word per 10 characters (`words_to_charge` in feedback/rewrite.py, SEC-6), so text with few spaces pays for its length. Ordinary prose averages about six characters a word and is unaffected. The free trial is 1,000 words per new account (`FREE_TRIAL_WORDS`). The packs in `assets/billing_plans.json` are 10,000 and 50,000 words; their prices live in Stripe and are not yet set.
 
 ## Sources
 

@@ -28,7 +28,7 @@ from billing.stripe_gateway import (  # noqa: E402
     CheckoutStatus,
     StripeGateway,
 )
-from feedback.rewrite import RewriteItem  # noqa: E402
+from feedback.rewrite import RewriteItem, rewrite_passages, words_to_charge  # noqa: E402
 
 testing = pytest.importorskip("streamlit.testing.v1")
 
@@ -136,7 +136,7 @@ def words_sent(passages) -> int:
 
 def checked(text: str) -> RewriteItem:
     """A rewrite that passed the checks, shaped as ``rewrite_passages`` returns one."""
-    return RewriteItem(text, text + " Indeed.", words_charged=len(text.split()))
+    return RewriteItem(text, text + " Indeed.", words_charged=words_to_charge(text))
 
 
 def timed_out(text: str) -> RewriteItem:
@@ -253,12 +253,8 @@ def test_ledger_does_not_keep_manuscript_headings(rewrite_harness, monkeypatch) 
     assert "XJ-7" not in reasons
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-6: words are counted by spaces, so text joined by commas is nearly free",
-)
 def test_charge_follows_the_length_of_the_text(rewrite_harness, monkeypatch) -> None:
-    """1,450 characters of prose joined by commas are sent to OpenAI and charged as one word."""
+    """SEC-6: 1,450 characters joined by commas were sent to OpenAI and charged as one word."""
     store = rewrite_harness
     sent = []
 
@@ -275,12 +271,28 @@ def test_charge_follows_the_length_of_the_text(rewrite_harness, monkeypatch) -> 
     assert 1_000 - store.balance(BUYER) >= characters // 10
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-6: max_tokens is 2,000 for every passage, whatever its length or charge",
-)
+def test_validated_rewrites_are_charged_by_length_when_words_are_few() -> None:
+    """The real rewrite path charges text with few spaces by its length."""
+    passage = ",".join(["word"] * 290) + "."
+
+    class EchoClient:
+        def __init__(self) -> None:
+            self.chat = self
+            self.completions = self
+
+        def create(self, **kwargs):
+            text = kwargs["messages"][-1]["content"].split("\n")[1]  # between the markers
+            message = type("M", (), {"content": text})
+            return type("R", (), {"choices": [type("C", (), {"message": message})]})
+
+    [item] = rewrite_passages([(passage, True)], client=EchoClient(), max_workers=1)
+
+    assert not item.failure
+    assert item.words_charged == words_to_charge(passage) == 145  # 1,450 characters
+
+
 def test_rewrite_output_budget_follows_the_input() -> None:
-    """A passage charged at eight words should not be allowed 2,000 output tokens."""
+    """SEC-6: a passage charged at eight words is not allowed 2,000 output tokens."""
     from feedback.ai_suggestions import suggest_rewording
 
     class Recorder:
@@ -298,7 +310,8 @@ def test_rewrite_output_budget_follows_the_input() -> None:
     passage = "Eight short words that a reader can follow."
     suggest_rewording(passage, client=client)
 
-    assert client.kwargs["max_tokens"] <= 4 * len(passage)
+    # The request uses max_completion_tokens, which replaced max_tokens in the OpenAI API.
+    assert client.kwargs["max_completion_tokens"] <= 4 * len(passage)
 
 
 # ---------------------------------------------------------------------------

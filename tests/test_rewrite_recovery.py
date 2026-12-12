@@ -26,6 +26,7 @@ from feedback.ai_suggestions import (  # noqa: E402
     estimate_cost_micro_usd,
     get_client,
     model_prices,
+    output_token_budget,
     request_rewrite,
 )
 from feedback.rewrite import (  # noqa: E402
@@ -511,7 +512,8 @@ def test_batch_through_the_sdk_with_a_rate_limit_and_a_timeout(sdk) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(1)
         body = json.loads(request.content)
-        assert body["max_completion_tokens"] >= 512 and body["temperature"] == 0.4
+        budget = output_token_budget(passage_of(body["messages"]))
+        assert body["max_completion_tokens"] == budget and body["temperature"] == 0.4
         if len(calls) == 2:
             return httpx.Response(
                 429, json=error_json("rate_limit_exceeded"), headers={"retry-after-ms": "1"}

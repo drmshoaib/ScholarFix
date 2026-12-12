@@ -80,6 +80,7 @@ from feedback.rewrite import (
     rewrite_passages,
     rewrite_usage,
     words_needed,
+    words_to_charge,
 )
 from parsers import extract_document
 from reports.docx_generator import generate_tracked_changes_docx
@@ -1187,7 +1188,8 @@ FAQ = [
     ),
     (
         "How are words counted for a rewrite?",
-        "By the words in the paragraphs that are rewritten. Very short passages such as "
+        "By the words in the paragraphs that are rewritten. Text with few spaces, such as a "
+        "long formula, counts one word for every 10 characters. Very short passages such as "
         "headings, and any paragraph that fails, are not charged. The words for the chosen "
         "part are set aside when the rewrite starts, and those for paragraphs that were not "
         "rewritten are returned as soon as it finishes. Your balance is shown after each "
@@ -2151,7 +2153,7 @@ def render_improve_step() -> None:
         LOGGER.error("Could not read the word balance (%s)", type(exc).__name__)
         st.error(SERVICE_MESSAGES["accounts"])
         return
-    needed = len(choices[part].split())
+    needed = words_to_charge(choices[part])
     st.caption(
         f"This part has about {needed:,} words, and you have {balance:,} words left. "
         "A rewrite uses one word for each word it rewrites."

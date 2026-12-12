@@ -51,7 +51,7 @@ Upload only material you have the right to use. Do not upload personal data abou
 
 You sign in with a Google account, and your ScholarFix account is linked to its email address. Keep access to that Google account secure; anyone who can sign in with it can use your words.
 
-A rewrite uses one word of your allowance for each word of your text that is rewritten. Paragraphs that could not be rewritten are not charged. A new account receives a free trial allowance, once per person.
+A rewrite uses one word of your allowance for each word of your text that is rewritten; text with few spaces, such as a long formula, counts one word for every 10 characters. Paragraphs that could not be rewritten are not charged. A new account receives a free trial allowance, once per person.
 
 You can buy more words as word packs. Each word pack is a one-off purchase of a word allowance. It is not a subscription and does not renew. The price is shown before you pay, and payment is handled by Stripe. Words are added to your account when Stripe confirms the payment.
 

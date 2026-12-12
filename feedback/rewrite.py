@@ -32,6 +32,7 @@ from feedback.ai_suggestions import (
     build_messages,
     estimate_cost_micro_usd,
     get_client,
+    output_token_budget,
     request_rewrite,
 )
 from utils.text_metrics import split_paragraphs, split_sentences
@@ -40,6 +41,10 @@ PASSAGE_MAX_CHARS = 1500
 # A passage longer than this (a long LaTeX block, say) is not sent at all, rather than cut.
 PASSAGE_SEND_MAX_CHARS = PASSAGE_MAX_CHARS * 4
 MIN_PROSE_WORDS = 8
+# Fewest characters one charged word may stand for. Prose averages about six characters a
+# word, space included, so it is charged by its words; text with few spaces (words joined by
+# commas, long formulas) is charged by its length instead (SEC-6).
+CHARS_PER_CHARGED_WORD = 10
 # Validation retries: one stricter request after a rejected rewrite.
 VALIDATION_RETRIES = 1
 
@@ -200,17 +205,25 @@ def plan_latex_passages(source: str) -> list[tuple[str, bool]]:
     return passages
 
 
+def words_to_charge(text: str) -> int:
+    """Words of allowance a rewrite of ``text`` uses: its words, or one per 10 characters.
+
+    The larger of the two counts, so that text with few spaces still pays for its length.
+    """
+    return max(len(text.split()), -(-len(text) // CHARS_PER_CHARGED_WORD))
+
+
 def limit_passages(
     passages: list[tuple[str, bool]], max_chars: int, max_words: int | None = None
 ) -> tuple[list[tuple[str, bool]], bool]:
-    """Keep leading passages within ``max_chars``, and within ``max_words`` rewritable words.
+    """Keep leading passages within ``max_chars``, and within ``max_words`` charged words.
 
     Returns the kept list and whether it was cut. The first passage is always kept.
     """
     kept = []
     total_chars = total_words = 0
     for passage, rewritable in passages:
-        words = len(passage.split()) if rewritable else 0
+        words = words_to_charge(passage) if rewritable else 0
         over_chars = total_chars + len(passage) > max_chars
         over_words = max_words is not None and total_words + words > max_words
         if kept and (over_chars or over_words):
@@ -223,7 +236,7 @@ def limit_passages(
 
 def words_needed(passages: list[tuple[str, bool]]) -> int:
     """Words that would be charged if every rewritable passage were rewritten."""
-    return sum(len(text.split()) for text, rewritable in passages if rewritable)
+    return sum(words_to_charge(text) for text, rewritable in passages if rewritable)
 
 
 # ---------------------------------------------------------------------------
@@ -512,8 +525,8 @@ def clean_response(text: str, original: str = "") -> str:
 
 
 def _max_output_tokens(text: str) -> int:
-    """Room for a rewrite up to about twice the passage's length (about four characters a token)."""
-    return max(512, min(4096, len(text) // 2))
+    """Room for a rewrite of ``text``; see ``output_token_budget``."""
+    return output_token_budget(text)
 
 
 def _rewrite_one(
@@ -573,7 +586,7 @@ def _rewrite_one(
             problem = check_rewrite(text, candidate, latex=latex)
         if not problem:
             item.rewrite = candidate
-            item.words_charged = len(text.split())
+            item.words_charged = words_to_charge(text)
             return item
 
     item.failure, item.error = problem, f"rewrite rejected: {problem}"

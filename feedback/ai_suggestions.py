@@ -32,6 +32,7 @@ REQUEST = "request"  # this one request was refused or failed for another reason
 
 QUOTA_CODE = "insufficient_quota"
 CONNECT_TIMEOUT_SECONDS = 10.0
+MAX_OUTPUT_TOKENS = 4096
 
 
 class RewriteError(RuntimeError):
@@ -267,6 +268,17 @@ def _read_completion(response) -> Completion:
     return completion
 
 
+def output_token_budget(text: str) -> int:
+    """Most output tokens a rewrite of ``text`` may use: two thirds of its characters, plus 100.
+
+    At about four characters a token that is over twice the passage's own length, more than
+    the longest rewrite the checks accept (one and a half times the words, plus ten). The cap
+    follows the passage, so text that asks the model to write at length cannot buy more output
+    than its own size (SEC-6). Capped at ``MAX_OUTPUT_TOKENS``.
+    """
+    return min(MAX_OUTPUT_TOKENS, 2 * len(text) // 3 + 100)
+
+
 def request_rewrite(
     messages: list[dict[str, str]],
     *,
@@ -333,10 +345,15 @@ def suggest_rewording(
         client = client or get_client()
     except Exception as exc:
         raise RewriteError(str(exc), UNAVAILABLE) from exc
-    messages = build_messages(
-        text[:max_chars], tone=tone, audience=audience, instruction=instruction
+    text = text[:max_chars]
+    messages = build_messages(text, tone=tone, audience=audience, instruction=instruction)
+    completion = request_rewrite(
+        messages,
+        client=client,
+        model=model,
+        temperature=temperature,
+        max_output_tokens=output_token_budget(text),
     )
-    completion = request_rewrite(messages, client=client, model=model, temperature=temperature)
     if not completion.text:
         raise RewriteError("The model returned an empty rewrite.")
     return completion.text
