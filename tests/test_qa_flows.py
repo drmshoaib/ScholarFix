@@ -94,6 +94,7 @@ def test_rewrite_with_openai_unavailable_charges_nothing(tmp_path: Path, monkeyp
     store.add_words("author@example.com", 1_000, "Purchase")
     app.init_session_state()
     monkeypatch.setitem(app.st.session_state, "is_latex", False)
+    monkeypatch.setitem(app.st.session_state, "rewrite_items", [])
     monkeypatch.setattr(app, "account_store", lambda: store)
     monkeypatch.setattr(app, "current_email", lambda: "author@example.com")
     section = "\n\n".join([" ".join(["word"] * 50) + "."] * 3)

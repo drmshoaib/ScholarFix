@@ -18,6 +18,7 @@ import hashlib
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ __all__ = [
     "InsufficientBalance",
     "LedgerEntry",
     "PurchaseRecord",
+    "Reservation",
     "normalise_email",
     "open_store",
 ]
@@ -52,6 +54,11 @@ PURCHASE_RANK = {"open": 0, "processing": 1, "failed": 2, "expired": 2, "credite
 class InsufficientBalance(RuntimeError):
     """Raised when a charge exceeds the account's balance."""
 
+    def __init__(self, needed: int, available: int) -> None:
+        super().__init__(f"{needed} words needed, {available} available.")
+        self.needed = needed
+        self.available = available
+
 
 class DatabaseUnavailable(RuntimeError):
     """Raised when the database cannot be reached. The message is safe to show."""
@@ -67,6 +74,19 @@ class LedgerEntry:
     delta: int
     reason: str
     created_at: str
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """Words held for one rewrite request before it is sent.
+
+    The ledger holds them as a charge with the reference ``reserve:<id>``; the unused part
+    goes back once, as a credit with the reference ``release:<id>``.
+    """
+
+    id: str
+    words: int
+    balance: int  # words left once the reservation was made
 
 
 @dataclass(frozen=True)
@@ -294,8 +314,12 @@ class AccountStore:
         email = normalise_email(email)
         return self.add_words(email, words, "Free trial", ref=f"trial:{email}")
 
-    def charge(self, email: str, words: int, reason: str) -> int:
-        """Deduct words and return the new balance. Raises ``InsufficientBalance`` if short."""
+    def charge(self, email: str, words: int, reason: str, ref: str | None = None) -> int:
+        """Deduct words and return the new balance. Raises ``InsufficientBalance`` if short.
+
+        The balance is read and the charge written under the account's lock, so two charges
+        at once cannot both spend the same words. ``ref``, if given, must be unique.
+        """
         if words <= 0:
             return self.balance(email)
         email = normalise_email(email)
@@ -308,14 +332,57 @@ class AccountStore:
                 ).fetchone()[0]
             )
             if available < words:
-                raise InsufficientBalance(f"{words} words needed, {available} available.")
+                raise InsufficientBalance(words, available)
             self._execute(
                 connection,
                 "INSERT INTO ledger (email, delta, reason, ref, created_at) "
-                "VALUES (?, ?, ?, NULL, ?)",
-                (email, -words, reason, _now()),
+                "VALUES (?, ?, ?, ?, ?)",
+                (email, -words, reason, ref, _now()),
             )
         return available - words
+
+    def reserve(self, email: str, words: int, reason: str) -> Reservation:
+        """Hold ``words`` for a rewrite before anything is sent.
+
+        This is a charge under the account's lock, with a fresh reference, so it raises
+        ``InsufficientBalance`` when another tab has already reserved the words. Return what
+        is not used with ``release``.
+        """
+        if words <= 0:
+            raise ValueError("A reservation must be a positive number of words.")
+        reservation_id = uuid.uuid4().hex
+        balance = self.charge(email, words, reason, ref=f"reserve:{reservation_id}")
+        return Reservation(id=reservation_id, words=words, balance=balance)
+
+    def release(self, email: str, reservation_id: str, words: int, reason: str) -> int:
+        """Return ``words`` of a reservation to the account, once; returns the new balance.
+
+        The credit's reference is ``release:<id>``, so a repeat adds nothing. Raises
+        ``ValueError`` if the reservation does not belong to the account or ``words`` is more
+        than it holds.
+        """
+        email = normalise_email(email)
+        with self._transaction(email) as connection:
+            row = self._execute(
+                connection,
+                "SELECT delta FROM ledger WHERE ref = ? AND email = ?",
+                (f"reserve:{reservation_id}", email),
+            ).fetchone()
+            if row is None or not 0 <= words <= -int(row[0]):
+                raise ValueError("No such reservation, or not a number of words it holds.")
+            if words > 0:
+                self._execute(
+                    connection,
+                    "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    (email, words, reason, f"release:{reservation_id}", _now()),
+                )
+            balance = self._execute(
+                connection,
+                "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
+                (email,),
+            ).fetchone()[0]
+        return int(balance)
 
     def history(self, email: str, limit: int = 20) -> list[LedgerEntry]:
         """Most recent ledger entries, newest first."""

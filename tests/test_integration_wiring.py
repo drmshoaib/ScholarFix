@@ -366,20 +366,46 @@ def test_balance_check_outage_pauses_rewriting_without_a_request(rewrite) -> Non
 
 
 def test_charge_outage_still_shows_the_rewrite(rewrite) -> None:
-    def down(*_args):
+    """An outage after the request still shows the rewrite (SEC-3 changed the charge).
+
+    The words are reserved before the request, so the outage now hits the return of the
+    words held for the paragraph that failed, not the charge. The rewrite is no longer free:
+    the customer pays for the paragraph that was rewritten, and the held words come back once
+    the database answers.
+    """
+    import httpx
+    import openai
+
+    create = rewrite.client.chat.completions.create
+
+    def second_times_out(**kwargs):
+        if "second paragraph" in kwargs["messages"][-1]["content"]:
+            request = httpx.Request("POST", "https://openai.invalid/v1/chat/completions")
+            raise openai.APITimeoutError(request=request)
+        return create(**kwargs)
+
+    def down(*_args, **_kwargs):
         raise DatabaseUnavailable()
 
-    rewrite.monkeypatch.setattr(rewrite.store, "charge", down)
+    rewrite.client.chat.completions.create = second_times_out
+    release = rewrite.store.release
+    rewrite.monkeypatch.setattr(rewrite.store, "release", down)
     rewrite.run()
 
+    first, second = (len(paragraph.split()) for paragraph in PARAGRAPHS)
     session = rewrite.st.session_state
-    assert [item.failure for item in session.rewrite_items] == ["", ""]
+    assert [item.failure for item in session.rewrite_items] == ["", "service"]
     assert "could not be updated" in session.rewrite_note
-    assert rewrite.store.balance(EMAIL) == 1000
+    assert ("caption", app_module.RESERVED_NOT_RETURNED) in rewrite.st.shown
+    assert rewrite.store.balance(EMAIL) == 1000 - first - second
     usage = rewrite.sent.usage[0]
-    assert usage[1] == 0  # nothing was charged, so the usage record says so
+    assert usage[1] == first  # only the rewritten paragraph is charged
     ok = next(props for name, _, props in rewrite.sent.events if name == "rewrite_ok")
-    assert ok["words_charged"] == 0
+    assert ok["words_charged"] == first
+
+    rewrite.monkeypatch.setattr(rewrite.store, "release", release)
+    app_module.retry_pending_releases(rewrite.store)
+    assert rewrite.store.balance(EMAIL) == 1000 - first
 
 
 # ---------------------------------------------------------------------------

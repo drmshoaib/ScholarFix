@@ -16,7 +16,7 @@ import pytest  # noqa: E402
 
 import app  # noqa: E402
 import config  # noqa: E402
-from accounts.store import AccountStore  # noqa: E402
+from accounts.store import AccountStore, DatabaseUnavailable  # noqa: E402
 from billing.plans import Plan  # noqa: E402
 from billing.service import settle_checkouts, start_checkout  # noqa: E402
 from billing.stripe_gateway import (  # noqa: E402
@@ -122,6 +122,9 @@ def rewrite_harness(tmp_path: Path, monkeypatch):
     store.add_words(BUYER, 1_000, "Purchase")
     app.init_session_state()
     monkeypatch.setitem(app.st.session_state, "is_latex", False)
+    # Bare-mode session state outlives the test, so the rewrite it stores is put back after.
+    for key in ("rewrite_items", "rewrite_accepted", "rewrite_section", "rewrite_note"):
+        monkeypatch.setitem(app.st.session_state, key, app.st.session_state[key])
     monkeypatch.setattr(app, "account_store", lambda: store)
     monkeypatch.setattr(app, "current_email", lambda: BUYER)
     return store
@@ -141,15 +144,12 @@ def timed_out(text: str) -> RewriteItem:
     return RewriteItem(text, text, error="APITimeoutError", failure="service")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-3: words are charged after the OpenAI call and capped at the balance left",
-)
 def test_overlapping_rewrites_cannot_exceed_the_balance(rewrite_harness, monkeypatch) -> None:
-    """Two tabs start a 600-word rewrite each on a 1,000-word balance.
+    """SEC-3: two tabs start a 600-word rewrite each on a 1,000-word balance.
 
-    The second tab passes the balance check while the first is waiting for OpenAI; the
-    first then pays only what is left: 1,200 words are rewritten for 1,000.
+    Before the fix the second tab passed the balance check while the first was waiting for
+    OpenAI, and the first then paid only what was left: 1,200 words rewritten for 1,000. Now
+    the first tab reserves its words before the call, so the second is refused.
     """
     store = rewrite_harness
     rewritten = []
@@ -182,6 +182,47 @@ def test_failed_passages_are_not_charged(rewrite_harness, monkeypatch) -> None:
     app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
 
     assert 1_000 - store.balance(BUYER) == 3 * 100
+
+
+def test_reserved_words_come_back_when_the_rewrite_breaks(rewrite_harness, monkeypatch) -> None:
+    store = rewrite_harness
+
+    def broken(passages, **_kwargs):
+        assert store.balance(BUYER) == 400  # 600 words are held while the request runs
+        raise KeyError("a bug, not a service failure")
+
+    monkeypatch.setattr(app, "rewrite_passages", broken)
+    with pytest.raises(KeyError):
+        app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+
+    assert store.balance(BUYER) == 1_000
+
+
+def test_words_held_through_an_outage_are_returned_once(rewrite_harness, monkeypatch) -> None:
+    store = rewrite_harness
+    monkeypatch.setattr(
+        app,
+        "rewrite_passages",
+        lambda passages, **_: [
+            checked(text) if index == 0 else timed_out(text)
+            for index, (text, _) in enumerate(passages)
+        ],
+    )
+    release = store.release
+
+    def database_down(*_args, **_kwargs):
+        raise DatabaseUnavailable()
+
+    monkeypatch.setattr(store, "release", database_down)
+    app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+    assert store.balance(BUYER) == 400  # 600 reserved, 100 used, 500 not yet returned
+
+    monkeypatch.setattr(store, "release", release)
+    app.retry_pending_releases(store)
+    app.retry_pending_releases(store)
+
+    assert store.balance(BUYER) == 900
+    assert not app.st.session_state.get("pending_releases")
 
 
 def test_rewrite_is_refused_without_enough_words(rewrite_harness, monkeypatch) -> None:

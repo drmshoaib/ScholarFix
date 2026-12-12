@@ -17,7 +17,13 @@ import streamlit as st
 import analytics
 import handover
 from accounts.auth import auth_configured, identity_email, signed_in
-from accounts.store import AccountStore, DatabaseUnavailable, open_store
+from accounts.store import (
+    AccountStore,
+    DatabaseUnavailable,
+    InsufficientBalance,
+    Reservation,
+    open_store,
+)
 from admin.metrics import is_admin
 from admin.page import render_admin_page
 from analytics.monitoring import init_monitoring
@@ -167,6 +173,10 @@ REWRITE_UNAVAILABLE = (
 REWRITE_FAILED = (
     "We could not produce a rewrite just now. No words have been used. "
     "Please try again in a moment."
+)
+RESERVED_NOT_RETURNED = (
+    "The words set aside for this rewrite could not be returned to your balance just now. "
+    "We will try again while this page is open."
 )
 # Failures of the service rather than of a rewrite's checks (see feedback.rewrite.REASONS).
 REWRITE_SERVICE_FAILURES = {"unavailable", "service", "stopped", "request", "unexpected"}
@@ -628,6 +638,7 @@ def sync_account() -> None:
     outcome = st.query_params.get("checkout")
     try:
         store = account_store()
+        retry_pending_releases(store)
         if email and st.session_state.get("synced_email") != email:
             new_account = store.touch_account(email)
             store.ensure_trial(email, FREE_TRIAL_WORDS)
@@ -1177,8 +1188,10 @@ FAQ = [
     (
         "How are words counted for a rewrite?",
         "By the words in the paragraphs that are rewritten. Very short passages such as "
-        "headings, and any paragraph that fails, are not charged. Your balance is shown "
-        "after each rewrite and in the account menu.",
+        "headings, and any paragraph that fails, are not charged. The words for the chosen "
+        "part are set aside when the rewrite starts, and those for paragraphs that were not "
+        "rewritten are returned as soon as it finishes. Your balance is shown after each "
+        "rewrite and in the account menu.",
     ),
     (
         "Can it tell me whether my paper will be accepted?",
@@ -1785,8 +1798,49 @@ def rewrite_choices() -> dict[str, str]:
     return choices
 
 
+def return_reserved_words(
+    store: AccountStore, email: str, reservation: Reservation, used: int
+) -> int | None:
+    """Give back the words of a reservation that were not used; returns the new balance.
+
+    Returns ``None`` if the database cannot be reached. The release is then kept in the
+    session and tried again on the next run by ``retry_pending_releases``; its reference
+    (``release:<id>``) makes a repeat add nothing.
+    """
+    unused = reservation.words - used
+    if not unused:
+        return reservation.balance
+    reason = f"Rewrite: {unused:,} unused words returned"
+    try:
+        return store.release(email, reservation.id, unused, reason)
+    except DatabaseUnavailable:
+        # The reservation id is random and names nobody; it finds the ledger row.
+        LOGGER.error("Reserved words not yet returned (reservation %s)", reservation.id)
+        st.session_state.setdefault("pending_releases", []).append(
+            (email, reservation.id, unused, reason)
+        )
+        return None
+
+
+def retry_pending_releases(store: AccountStore) -> None:
+    """Return reserved words that a database outage kept back during an earlier run."""
+    pending = st.session_state.get("pending_releases") or []
+    while pending:
+        store.release(*pending[0])  # raises DatabaseUnavailable while the outage lasts
+        pending.pop(0)
+
+
 def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) -> None:
-    """Rewrite the chosen part, charge for the checked rewrites only, and store the result."""
+    """Rewrite the chosen part, charge for the checked rewrites only, and store the result.
+
+    The words the part could use are reserved before anything is sent, under the account's
+    lock, so two tabs cannot both spend one balance. Once the rewrites have been checked, the
+    words of every passage that was not rewritten go back to the account, once. If the process
+    stops between the two steps, the customer loses at most the words reserved for this one
+    request, which ``REWRITE_MAX_WORDS_PER_REQUEST`` caps. The ledger then holds a
+    ``reserve:<id>`` charge with no ``release:<id>`` credit, so the loss can be found and put
+    right by hand.
+    """
     latex = st.session_state.is_latex
     section = label.split(" (")[0]
     passages = plan_latex_passages(text) if latex else plan_passages(text)
@@ -1798,25 +1852,71 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         st.warning("This part has no paragraphs of prose long enough to rewrite.")
         return
 
-    # The allowance is checked before anything is sent, so a rewrite that cannot be paid for
-    # costs nothing.
+    # The words are reserved before anything is sent, so a rewrite that cannot be paid for
+    # costs nothing. The balance is read first only to refuse an obvious shortfall without a
+    # write; the reservation is what holds the words. The ledger reason holds counts only:
+    # section titles come from the manuscript.
     email = current_email()
     try:
         store = account_store()
         balance = store.balance(email)
+        if needed > balance:
+            raise InsufficientBalance(needed, balance)
+        reservation = store.reserve(email, needed, f"Rewrite ({needed:,} words)")
     except DatabaseUnavailable:
         st.warning(
             "Your account cannot be reached just now, so rewriting is paused. "
             "The checks still work."
         )
         return
-    if needed > balance:
+    except InsufficientBalance as exc:
         st.warning(
-            f"This part is about {needed:,} words and you have {balance:,} left. "
+            f"This part is about {needed:,} words and you have {exc.available:,} left. "
             "Choose a shorter part, or add words from the menu at the top right."
         )
         return
 
+    settled = False
+
+    def settle(used: int) -> int | None:
+        nonlocal settled
+        settled = True
+        remaining = return_reserved_words(store, email, reservation, used)
+        if remaining is None and used < reservation.words:
+            st.caption(RESERVED_NOT_RETURNED)
+        return remaining
+
+    try:
+        _rewrite_with_reservation(
+            passages, was_cut, section, settle, email=email, needed=needed, tone=tone,
+            audience=audience, amount=amount, temperature=temperature,
+            instruction=instruction, latex=latex,
+        )
+    finally:
+        if not settled:  # an unexpected error: every reserved word goes back
+            settle(0)
+
+
+def _rewrite_with_reservation(
+    passages: list[tuple[str, bool]],
+    was_cut: bool,
+    section: str,
+    settle,
+    *,
+    email: str,
+    needed: int,
+    tone: str,
+    audience: str,
+    amount: str,
+    temperature: float,
+    instruction: str,
+    latex: bool,
+) -> None:
+    """The part of ``run_rewrite`` that runs while ``needed`` words are reserved.
+
+    ``settle(used)`` returns the unused words and gives the new balance (``None`` if the
+    database could not be reached).
+    """
     # Only counts and short fixed labels are recorded: never the text, the section's name or
     # an error message.
     analytics.track(
@@ -1833,13 +1933,14 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             temperature=temperature,
             model=OPENAI_MODEL,
             latex=latex,
-            allowance=balance,
+            allowance=needed,
             on_progress=lambda done, total: progress.progress(
                 done / total, text=f"Rewritten {done} of {total} paragraphs"
             ),
         )
     except RewriteError as exc:
         progress.empty()
+        settle(0)
         LOGGER.warning("Rewrite did not start: %s", exc.kind)
         analytics.track(
             "rewrite_failed", email, error=exc.kind, words=needed, model=OPENAI_MODEL,
@@ -1857,6 +1958,7 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
     usage = rewrite_usage(items, OPENAI_MODEL)
     failures = [item.failure for item in items if item.failure]
     if not usage.passages_rewritten and set(failures) <= REWRITE_SERVICE_FAILURES:
+        settle(0)
         LOGGER.warning("Rewrite failed: %s", ", ".join(sorted(set(failures))))
         # Requests that failed or were rejected still cost tokens, so the cost is recorded.
         if usage.requests:
@@ -1871,21 +1973,14 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             cost_micro_usd=usage.cost_micro_usd,
         )
         st.error(REWRITE_UNAVAILABLE if "unavailable" in failures else REWRITE_FAILED)
-        if DEV_MODE:
+        if DEV_MODE and failures:
             st.caption(f"Developer detail: {next(item.error for item in items if item.failure)}")
         return
 
-    # Only rewrites that passed the checks are charged. Failed and rejected passages are free.
-    # The ledger reason holds the number of words only: section titles come from the manuscript.
-    charged = 0
-    try:
-        charged = min(usage.words_charged, store.balance(email))
-        remaining = store.charge(email, charged, f"Rewrite ({charged:,} words)")
-    except DatabaseUnavailable:
-        # The customer still sees the work they asked for.
-        LOGGER.error("A rewrite finished but could not be charged (database unavailable)")
-        charged = 0
-        remaining = None
+    # Only rewrites that passed the checks are charged; the words reserved for failed and
+    # rejected passages go back now.
+    charged = min(usage.words_charged, needed)
+    remaining = settle(charged)
     analytics.record_usage(
         email, charged, usage.model, usage.input_tokens, usage.output_tokens,
         usage.cost_micro_usd,
@@ -1912,10 +2007,10 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         notes.append("Rewriting became temporarily unavailable part of the way through.")
     elif "stopped" in failures:
         notes.append("The rewriting service stopped responding part of the way through.")
-    if remaining is None:
-        notes.append("Your word balance could not be updated just now.")
-    else:
+    if remaining is not None:
         notes.append(f"{charged:,} words used; {remaining:,} left.")
+    else:
+        notes.append(f"{charged:,} words used; your balance could not be updated just now.")
     st.session_state.rewrite_items = items
     st.session_state.rewrite_accepted = [item.changed for item in items]
     st.session_state.rewrite_section = section

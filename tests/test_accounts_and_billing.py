@@ -103,6 +103,64 @@ def test_charge_deducts_and_refuses_overdraft(store: AccountStore) -> None:
     assert store.charge("ada@example.com", 0, "Nothing") == 300
 
 
+def test_reservation_holds_words_and_returns_the_unused_part_once(store: AccountStore) -> None:
+    store.add_words("ada@example.com", 1000, "Top-up")
+
+    reservation = store.reserve("ada@example.com", 600, "Rewrite (600 words reserved)")
+    assert (reservation.words, reservation.balance) == (600, 400)
+    with pytest.raises(InsufficientBalance) as refused:
+        store.reserve("Ada@Example.com", 600, "Rewrite (600 words reserved)")
+    assert (refused.value.needed, refused.value.available) == (600, 400)
+
+    assert store.release("ada@example.com", reservation.id, 250, "Returned") == 650
+    assert store.release("ada@example.com", reservation.id, 250, "Returned") == 650
+    assert store.release("ada@example.com", reservation.id, 0, "Nothing") == 650
+    assert [entry.delta for entry in store.history("ada@example.com")] == [250, -600, 1000]
+
+
+def test_release_is_refused_for_another_account_or_too_many_words(store: AccountStore) -> None:
+    store.add_words("ada@example.com", 1000, "Top-up")
+    reservation = store.reserve("ada@example.com", 600, "Rewrite (600 words reserved)")
+
+    for email, reservation_id, words in [
+        ("bob@example.com", reservation.id, 10),
+        ("ada@example.com", reservation.id, 601),
+        ("ada@example.com", reservation.id, -5),
+        ("ada@example.com", "not-a-reservation", 1),
+    ]:
+        with pytest.raises(ValueError):
+            store.release(email, reservation_id, words, "Returned")
+    with pytest.raises(ValueError):
+        store.reserve("ada@example.com", 0, "Nothing")
+    assert store.balance("ada@example.com") == 400
+    assert store.balance("bob@example.com") == 0
+
+
+def test_concurrent_reservations_never_overdraw(
+    store_factory: Callable[[], AccountStore],
+) -> None:
+    store_factory().add_words("ada@example.com", 1000, "Top-up")
+    results: list[int | str] = []
+    start = threading.Barrier(6)
+
+    def reserve() -> None:
+        session = store_factory()
+        start.wait()
+        try:
+            results.append(session.reserve("ada@example.com", 300, "Rewrite").balance)
+        except InsufficientBalance:
+            results.append("refused")
+
+    threads = [threading.Thread(target=reserve) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(r for r in results if r != "refused") == [100, 400, 700]
+    assert store_factory().balance("ada@example.com") == 100
+
+
 def test_referenced_credit_is_applied_once(store: AccountStore) -> None:
     assert store.add_words("ada@example.com", 100, "Purchase", ref="stripe:cs_1") is True
     assert store.add_words("ada@example.com", 100, "Purchase", ref="stripe:cs_1") is False
