@@ -6,17 +6,23 @@ evidence for each statement and the matters the owner must confirm. Before launc
 
 1. Replace every [OWNER: ...] placeholder. They are: operator legal name, address, company
    number, supervisory authority and effective date.
-2. Statements that depend on open findings in docs/SECURITY_REVIEW.md:
+2. Several statements describe the platform workstream's changes, which are not yet merged
+   at the time of writing: the accounts, usage, purchases, events and finding-feedback
+   tables, account deletion, the sign-in hand-over and its cookie, and Sentry. Check them
+   again against the merged code.
+3. Statements that depend on open findings in docs/SECURITY_REVIEW.md:
    - "Cookies": true only once .streamlit/config.toml sets [browser] gatherUsageStats = false
      (SEC-7). Until then Streamlit sets a one-year ajs_anonymous_id cookie and sends usage
      statistics from the visitor's browser to Streamlit.
    - "Your manuscript": the sentence about the error log and file names changes if SEC-13 is
      fixed; the sentence about LaTeX headings in the account history goes if SEC-14 is fixed.
    - "Reference verification": the sentence about nearby text goes once SEC-21 is fixed.
-3. "Error reports" applies only if SENTRY_DSN is set in production. Delete that paragraph
+   - "How long we keep it": if a record of granted trials is kept after deletion to stop
+     repeat trials (SEC-11), say so there and under "Deleting your account".
+4. "Error reports" applies only if SENTRY_DSN is set in production. Delete that paragraph
    and its line under "Who receives your information" if it is not. If the Stripe webhook
    runs on a host other than Streamlit Community Cloud, add that host to the same list.
-4. If the operator has no establishment in the EU but serves people there, take advice on
+5. If the operator has no establishment in the EU but serves people there, take advice on
    whether an EU representative is needed (Article 27 EU GDPR) and add it here.
 
 The contact address comes from CONTACT_EMAIL and is added by the app where {{CONTACT}} appears.
@@ -33,6 +39,8 @@ This notice explains what ScholarFix does with personal data. ScholarFix is run 
 ## Your manuscript
 
 When you upload a manuscript (PDF, Word or LaTeX) or a BibTeX file, the app extracts its text and holds it in the server's memory for your browser session only. We do not save uploaded files or their text to disk or to a database, and the reports and files you download are made on request and not kept. The text is discarded when you start a new document, or shortly after you close the tab, when the server ends the session.
+
+Signing in takes your browser to Google and back, which starts a new session. So that you do not have to upload the manuscript again, the app keeps the uploaded file in the server's memory for up to 15 minutes under a random key, which a short-lived cookie carries across the sign-in. The file is released as soon as the new session collects it, and it is never written to disk.
 
 The checks in the report run on our server and do not send your text anywhere. Two optional features send part of it to an outside service, and only when you press the button for them; they are described below.
 
@@ -134,7 +142,8 @@ You can also complain to [OWNER: supervisory authority].
 ScholarFix uses only cookies that the app needs to work:
 
 - a security cookie set by Streamlit to protect forms from cross-site requests;
-- when you sign in, two signed cookies set by Streamlit that keep you signed in. They hold the details Google returned and the sign-in tokens, cannot be read by scripts on the page, and are removed when you sign out.
+- when you sign in, two signed cookies set by Streamlit that keep you signed in. They hold the details Google returned and the sign-in tokens, cannot be read by scripts on the page, and are removed when you sign out;
+- when you sign in with a manuscript open, a cookie holding the random key described under "Your manuscript". It expires after 15 minutes and is cleared as soon as the manuscript is reopened.
 
 We do not use advertising cookies or third-party analytics cookies. The product statistics described above use no cookies. Google and Stripe set their own cookies on their own pages when you sign in or pay.
 
