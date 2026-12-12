@@ -1,10 +1,15 @@
-streamlit>=1.40
-PyMuPDF
-pylatexenc
-openai
-reportlab
-python-docx
-python-dotenv
-stripe
-Authlib
-psycopg[binary]
+# Lower bounds are the versions tested on 12 December 2026; upper bounds stop at the next
+# major release. Streamlit Community Cloud installs from this file.
+streamlit>=1.57,<2
+PyMuPDF>=1.26.3,<2
+pylatexenc>=2.10,<3
+openai>=1.88,<2
+reportlab>=4.4.2,<5
+python-docx>=1.2,<2
+# 0.21 is tested; 1.x keeps the same load_dotenv call.
+python-dotenv>=0.21,<2
+stripe>=17.1,<18
+Authlib>=1.9,<2
+psycopg[binary]>=3.3,<4
+# Optional error monitoring: uncomment to install, then set SENTRY_DSN.
+# sentry-sdk>=2,<4

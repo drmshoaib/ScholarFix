@@ -1,8 +1,21 @@
-"""Central configuration for the RedPen / ScholarFix MVP."""
+"""Central configuration for ScholarFix.
+
+Every setting is read from the environment. Locally a ``.env`` file fills it in. On
+Streamlit Community Cloud, ``streamlit run`` copies each top-level string or number in the
+app's secrets into the environment before this module is imported, so the same names work
+there; nested blocks such as ``[auth]`` are not copied and are read by Streamlit itself.
+TOML booleans are not copied either, so write flags as strings, for example ``"true"``.
+
+``validate`` lists what is missing or unsafe for an environment, naming settings but never
+showing their values.
+"""
 
 from __future__ import annotations
 
+import logging
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -14,24 +27,24 @@ except ImportError:  # pragma: no cover - exercised only in minimal test envs
 
 ROOT_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = ROOT_DIR / "assets"
+BILLING_PLANS_PATH = ASSETS_DIR / "billing_plans.json"
 
 load_dotenv(ROOT_DIR / ".env")
 
+LOGGER = logging.getLogger(__name__)
+
 APP_NAME = "ScholarFix"
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
+DEVELOPMENT = "development"
+PRODUCTION = "production"
+APP_ENVIRONMENTS = (DEVELOPMENT, PRODUCTION)
 
 
-def _env_flag(name: str, default: bool = False) -> bool:
+def _env_flag(name: str, default: bool = False, environ: Mapping[str, str] | None = None) -> bool:
     """Read a boolean environment variable."""
-    value = os.getenv(name)
+    value = (os.environ if environ is None else environ).get(name)
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
-# Development mode signs every visitor in as one shared test account, so it must be asked for
-# explicitly. A deployment with no configuration requires real sign-in.
-DEV_MODE = _env_flag("REDPEN_DEV_MODE", default=False)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -42,17 +55,210 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_str(name: str, environ: Mapping[str, str] | None = None) -> str:
+    return ((os.environ if environ is None else environ).get(name) or "").strip()
+
+
+def _app_env(environ: Mapping[str, str] | None = None) -> str:
+    return _env_str("APP_ENV", environ).lower() or DEVELOPMENT
+
+
+# development (the default) or production. Production refuses development sign-in and
+# test Stripe keys, and the app stops with a clear message if a critical setting is missing.
+APP_ENV = _app_env()
+IS_PRODUCTION = APP_ENV == PRODUCTION
+
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
+
+# Development mode signs every visitor in as one shared test account, so it must be asked for
+# explicitly, and it is never active in production whatever the setting says.
+DEV_MODE = _env_flag("REDPEN_DEV_MODE", default=False) and not IS_PRODUCTION
+
 # Accounts and billing. The ledger defaults to the home directory, outside any synced folder.
 DB_PATH = Path(os.getenv("SCHOLARFIX_DB_PATH", Path.home() / ".scholarfix" / "scholarfix.db"))
 # A postgresql:// URL moves the ledger to PostgreSQL. It holds a password: never log it.
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+# Seconds to wait for PostgreSQL before treating it as unavailable.
+DATABASE_CONNECT_TIMEOUT = max(_env_int("DATABASE_CONNECT_TIMEOUT", 5), 1)
 FREE_TRIAL_WORDS = _env_int("FREE_TRIAL_WORDS", 1000)
 STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
+# Signing secret of the webhook endpoint (whsec_...), used by webhook_app.py.
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:8501").strip()
 
 # Address customers can write to, shown in the footer and legal pages when set.
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
 
+# Optional error monitoring (Sentry). Off when blank.
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+# Signed-in emails allowed to open ?page=admin, separated by commas.
+ADMIN_EMAILS = frozenset(
+    address.strip().lower() for address in os.getenv("ADMIN_EMAILS", "").split(",")
+    if address.strip()
+)
+# Secret mixed into the hashes that stand in for users in analytics and deleted purchases.
+ANALYTICS_SALT = os.getenv("ANALYTICS_SALT", "").strip()
+
+
+def stripe_price_ids(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Price IDs set by ``STRIPE_PRICE_<PLAN ID>`` for the plans in billing_plans.json."""
+    from billing.plans import plan_ids_in, price_overrides
+
+    return price_overrides(os.environ if environ is None else environ,
+                           plan_ids_in(BILLING_PLANS_PATH))
+
+
+STRIPE_PRICE_IDS = stripe_price_ids()
+
+
+@dataclass(frozen=True)
+class Problem:
+    """A missing or unsafe setting. The message names settings and never shows values."""
+
+    setting: str
+    message: str
+    critical: bool = True
+
+    def __str__(self) -> str:
+        return self.message
+
+
+def _is_local_url(url: str) -> bool:
+    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "[::1]"} or host.endswith(".localhost")
+
+
+def validate(
+    app_env: str | None = None,
+    environ: Mapping[str, str] | None = None,
+    *,
+    auth_configured: bool | None = None,
+    plans_path: Path = BILLING_PLANS_PATH,
+) -> list[Problem]:
+    """List the problems with the configuration for ``app_env``.
+
+    ``environ`` defaults to the process environment. ``auth_configured`` says whether the
+    ``[auth]`` block exists in the Streamlit secrets (``None``: not checked). Critical
+    problems stop the app in production; the others are logged.
+    """
+    from billing.plans import load_plans, price_overrides
+    from billing.stripe_gateway import stripe_key_problem
+
+    env = os.environ if environ is None else environ
+    app_env = (app_env or _app_env(env)).strip().lower()
+    problems: list[Problem] = []
+
+    if app_env not in APP_ENVIRONMENTS:
+        problems.append(Problem("APP_ENV", "APP_ENV must be development or production."))
+
+    stripe_key = _env_str("STRIPE_SECRET_KEY", env)
+    key_problem = stripe_key_problem(stripe_key, app_env)
+    if key_problem:
+        problems.append(Problem("STRIPE_SECRET_KEY", key_problem))
+    webhook_secret = _env_str("STRIPE_WEBHOOK_SECRET", env)
+    if webhook_secret and not webhook_secret.startswith("whsec_"):
+        problems.append(
+            Problem("STRIPE_WEBHOOK_SECRET",
+                    "STRIPE_WEBHOOK_SECRET should start with whsec_.", critical=False)
+        )
+
+    if app_env != PRODUCTION:
+        return problems
+
+    database_url = _env_str("DATABASE_URL", env)
+    if not database_url:
+        problems.append(Problem(
+            "DATABASE_URL",
+            "DATABASE_URL is not set, so accounts and purchases would be kept in a local file "
+            "that a restart can wipe. Set it to a PostgreSQL URL.",
+        ))
+    elif not database_url.lower().startswith(("postgresql://", "postgres://")):
+        problems.append(Problem("DATABASE_URL", "DATABASE_URL must start with postgresql://."))
+
+    if _env_flag("REDPEN_DEV_MODE", environ=env):
+        problems.append(Problem(
+            "REDPEN_DEV_MODE",
+            "REDPEN_DEV_MODE is on. Development sign-in is never used in production; "
+            "remove the setting.",
+        ))
+
+    if stripe_key:
+        if not webhook_secret:
+            problems.append(Problem(
+                "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is not, so payments from "
+                "customers who do not return to the app would not be credited promptly.",
+            ))
+        plans = load_plans(plans_path)
+        plans = load_plans(plans_path, price_overrides(env, list(plans)))
+        unpriced = sorted(plan.id for plan in plans.values() if not plan.configured)
+        if not plans or unpriced:
+            names = ", ".join(f"STRIPE_PRICE_{plan_id.upper()}" for plan_id in unpriced)
+            problems.append(Problem(
+                "STRIPE_PRICE_*",
+                "Some word packs still have placeholder Price IDs. Set "
+                f"{names or 'the Price IDs'} to live-mode Price IDs.",
+            ))
+    else:
+        problems.append(Problem(
+            "STRIPE_SECRET_KEY", "STRIPE_SECRET_KEY is not set, so words cannot be bought.",
+            critical=False,
+        ))
+
+    salt = _env_str("ANALYTICS_SALT", env)
+    if len(salt) < 16:
+        problems.append(Problem(
+            "ANALYTICS_SALT",
+            "ANALYTICS_SALT must be a random string of at least 16 characters; it keeps the "
+            "hashes that stand in for users from being reversed.",
+        ))
+
+    base_url = _env_str("APP_BASE_URL", env)
+    if not base_url or not base_url.startswith("https://") or _is_local_url(base_url):
+        problems.append(Problem(
+            "APP_BASE_URL",
+            "APP_BASE_URL must be the public https:// address of the app; Stripe sends "
+            "customers back to it after payment.",
+        ))
+
+    if auth_configured is False:
+        problems.append(Problem(
+            "[auth]", "The [auth] block is missing from the Streamlit secrets, so nobody can "
+            "sign in.",
+        ))
+
+    if not _env_str("OPENAI_API_KEY", env):
+        problems.append(Problem(
+            "OPENAI_API_KEY", "OPENAI_API_KEY is not set, so rewrites cannot run.",
+        ))
+
+    if not _env_str("CONTACT_EMAIL", env):
+        problems.append(Problem(
+            "CONTACT_EMAIL", "CONTACT_EMAIL is not set; the legal pages show no contact address.",
+            critical=False,
+        ))
+    if not _env_str("ADMIN_EMAILS", env):
+        problems.append(Problem(
+            "ADMIN_EMAILS", "ADMIN_EMAILS is not set, so nobody can open the admin page.",
+            critical=False,
+        ))
+    return problems
+
+
+_reported: set[str] = set()
+
+
+def startup_problems(auth_configured: bool | None = None) -> list[Problem]:
+    """Critical problems for this process's environment; others are logged once.
+
+    In development only an unsafe Stripe key counts as critical.
+    """
+    problems = validate(APP_ENV, auth_configured=auth_configured)
+    for problem in problems:
+        if problem.message not in _reported:
+            _reported.add(problem.message)
+            LOGGER.warning("Configuration: %s", problem.message)
+    return [problem for problem in problems if problem.critical]
 
 # AI rewriting
 def _env_float(name: str, default: float) -> float:

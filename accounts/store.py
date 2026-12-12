@@ -1,4 +1,4 @@
-"""Word-allowance ledger stored in SQLite or PostgreSQL.
+"""Word-allowance ledger, purchases, usage and analytics, stored in SQLite or PostgreSQL.
 
 Each account is an email address with a ledger of word credits and charges.
 The balance is the sum of the ledger, so every change is auditable and a
@@ -7,45 +7,57 @@ credit with a reference (a payment, the free trial) can be applied only once.
 SQLite is the default and suits a single server with a persistent disk. Hosts
 whose disk is wiped on restart, such as Streamlit Community Cloud, need
 PostgreSQL, chosen by passing a ``postgresql://`` URL to ``open_store``.
+
+The schema is created and upgraded by the versioned migrations in
+``accounts.migrations`` whenever a store is opened.
 """
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
-from contextlib import closing
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-# Tables shared by both backends; {id_column} is filled in per dialect.
-_SCHEMA = (
-    """
-    CREATE TABLE IF NOT EXISTS ledger (
-        {id_column},
-        email TEXT NOT NULL,
-        delta INTEGER NOT NULL,
-        reason TEXT NOT NULL,
-        ref TEXT UNIQUE,
-        created_at TEXT NOT NULL
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS ledger_email ON ledger (email)",
-    """
-    CREATE TABLE IF NOT EXISTS pending_checkouts (
-        session_id TEXT PRIMARY KEY,
-        email TEXT NOT NULL,
-        plan_id TEXT NOT NULL,
-        created_at TEXT NOT NULL
-    )
-    """,
-)
+from accounts.identity import DELETED_PREFIX, normalise_email
+from accounts.migrations import apply_migrations
+
+__all__ = [
+    "AccountStore",
+    "DatabaseUnavailable",
+    "InsufficientBalance",
+    "LedgerEntry",
+    "PurchaseRecord",
+    "normalise_email",
+    "open_store",
+]
 
 _POSTGRES_SCHEMES = ("postgresql://", "postgres://")
+DEFAULT_CONNECT_TIMEOUT = 5
+# After a failed connection, further attempts fail at once for this many seconds, so pages
+# keep loading quickly (without accounts) while the database is down.
+RETRY_AFTER_SECONDS = 20.0
+
+# Purchase states in the order they may move; a purchase never moves to a lower rank, so an
+# event that arrives late cannot undo a later one. 'credited' is final.
+PURCHASE_RANK = {"open": 0, "processing": 1, "failed": 2, "expired": 2, "credited": 3}
 
 
 class InsufficientBalance(RuntimeError):
     """Raised when a charge exceeds the account's balance."""
+
+
+class DatabaseUnavailable(RuntimeError):
+    """Raised when the database cannot be reached. The message is safe to show."""
+
+    def __init__(self, message: str = "The account database is not available just now.") -> None:
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -57,9 +69,19 @@ class LedgerEntry:
     created_at: str
 
 
-def normalise_email(email: str) -> str:
-    """Canonical form of an account email."""
-    return email.strip().lower()
+@dataclass(frozen=True)
+class PurchaseRecord:
+    """One Stripe Checkout Session and where it stands."""
+
+    stripe_session_id: str
+    email: str
+    plan_id: str
+    words: int
+    status: str
+    amount_total: int | None
+    currency: str | None
+    created_at: str
+    credited_at: str | None
 
 
 def _now() -> str:
@@ -67,14 +89,20 @@ def _now() -> str:
 
 
 class _SqliteDialect:
-    """SQLite: a local file, with charges serialised by a write lock on the whole database."""
+    """SQLite: a local file, with writes serialised by a lock on the whole database."""
 
     name = "sqlite"
-    id_column = "id INTEGER PRIMARY KEY AUTOINCREMENT"
+    placeholder = "?"
+    operational_errors: tuple[type[BaseException], ...] = (sqlite3.OperationalError,)
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise DatabaseUnavailable(
+                "The folder for the account database cannot be created."
+            ) from exc
 
     def connect(self) -> sqlite3.Connection:
         # isolation_level=None leaves transactions to explicit BEGIN/COMMIT.
@@ -83,23 +111,22 @@ class _SqliteDialect:
     def sql(self, statement: str) -> str:
         return statement
 
-    def begin_account_transaction(self, connection: sqlite3.Connection, email: str) -> None:
+    def begin_account_transaction(self, connection: sqlite3.Connection, key: str) -> None:
         # BEGIN IMMEDIATE takes the write lock at once, so a second charge waits until the
         # first has committed and then reads the reduced balance.
         connection.execute("BEGIN IMMEDIATE")
 
-    def create_schema(self, connection: sqlite3.Connection) -> None:
-        for statement in _SCHEMA:
-            connection.execute(statement.format(id_column=self.id_column))
+    def begin_migration(self, connection: sqlite3.Connection) -> None:
+        connection.execute("BEGIN IMMEDIATE")
 
 
 class _PostgresDialect:
     """PostgreSQL, for hosts without a persistent disk. Needs psycopg 3."""
 
     name = "postgresql"
-    id_column = "id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+    placeholder = "%s"
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, connect_timeout: int = DEFAULT_CONNECT_TIMEOUT) -> None:
         try:
             import psycopg
         except ImportError as exc:
@@ -109,47 +136,42 @@ class _PostgresDialect:
             ) from exc
         self._psycopg = psycopg
         self._url = database_url
+        self._timeout = max(int(connect_timeout), 1)
+        self.operational_errors = (psycopg.OperationalError, psycopg.InterfaceError)
 
     def __repr__(self) -> str:
         # The URL holds the database password, so it is never shown.
         return "_PostgresDialect(<DATABASE_URL>)"
 
     def connect(self) -> Any:
-        return self._psycopg.connect(self._url, autocommit=True, connect_timeout=10)
+        return self._psycopg.connect(self._url, autocommit=True, connect_timeout=self._timeout)
 
     def sql(self, statement: str) -> str:
         # The shared SQL uses ? placeholders and contains no literal ? or %.
         return statement.replace("?", "%s")
 
-    def begin_account_transaction(self, connection: Any, email: str) -> None:
+    def begin_account_transaction(self, connection: Any, key: str) -> None:
         # A transaction-scoped advisory lock keyed on the email serialises charges to one
         # account without blocking other accounts, and is released by COMMIT or ROLLBACK.
-        # There is no accounts table to row-lock, and SELECT ... FOR UPDATE on the ledger
-        # cannot lock rows that do not exist yet, so the advisory lock is the simplest
-        # correct choice. A hashtext collision between two emails only makes them queue.
-        # Under READ COMMITTED the balance query that follows sees the previous charge.
+        # SELECT ... FOR UPDATE on the ledger cannot lock rows that do not exist yet, so the
+        # advisory lock is the simplest correct choice. A hashtext collision between two
+        # emails only makes them queue. Under READ COMMITTED the balance query that follows
+        # sees the previous charge. Transaction-scoped locks also work behind PgBouncer.
         connection.execute("BEGIN")
-        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (email,))
+        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
-    def create_schema(self, connection: Any) -> None:
-        # CREATE TABLE IF NOT EXISTS can still fail when two processes run it together.
+    def begin_migration(self, connection: Any) -> None:
+        # An arbitrary fixed key, so processes starting at once migrate in turn.
         connection.execute("BEGIN")
-        try:
-            # An arbitrary fixed key, so processes starting at once create the tables in turn.
-            connection.execute("SELECT pg_advisory_xact_lock(7311204)")
-            for statement in _SCHEMA:
-                connection.execute(statement.format(id_column=self.id_column))
-            connection.execute("COMMIT")
-        except BaseException:
-            connection.execute("ROLLBACK")
-            raise
+        connection.execute("SELECT pg_advisory_xact_lock(7311204)")
 
 
 class AccountStore:
     """Ledger store. A connection is opened per operation, so it is thread-safe.
 
     ``AccountStore(path)`` keeps the ledger in a SQLite file. Use ``open_store`` to choose
-    PostgreSQL when a database URL is configured.
+    PostgreSQL when a database URL is configured. Opening a store applies any pending
+    migrations. ``DatabaseUnavailable`` is raised whenever the database cannot be reached.
     """
 
     def __init__(self, path: Path | str | None = None, *, dialect: Any = None) -> None:
@@ -158,23 +180,92 @@ class AccountStore:
                 raise ValueError("AccountStore needs a SQLite path or a dialect.")
             dialect = _SqliteDialect(path)
         self._dialect = dialect
-        with closing(self._connect()) as connection:
-            dialect.create_schema(connection)
+        self._down_until = 0.0
+        self.migrate()
 
     @property
     def backend(self) -> str:
         """Name of the database in use: ``sqlite`` or ``postgresql``."""
         return self._dialect.name
 
-    def _connect(self) -> Any:
-        return self._dialect.connect()
+    # -- connections -------------------------------------------------------------------
+
+    @contextmanager
+    def _connection(self) -> Iterator[Any]:
+        errors = self._dialect.operational_errors
+        if time.monotonic() < self._down_until:
+            raise DatabaseUnavailable()
+        try:
+            connection = self._dialect.connect()
+        except errors as exc:
+            self._down_until = time.monotonic() + RETRY_AFTER_SECONDS
+            raise DatabaseUnavailable() from exc
+        try:
+            yield connection
+        except errors as exc:
+            raise DatabaseUnavailable() from exc
+        finally:
+            try:
+                connection.close()
+            except Exception:  # noqa: BLE001 - closing a broken connection may fail too
+                pass
+
+    @contextmanager
+    def _transaction(self, key: str) -> Iterator[Any]:
+        """A connection inside a transaction serialised on ``key`` (usually the email)."""
+        with self._connection() as connection:
+            self._dialect.begin_account_transaction(connection, key)
+            try:
+                yield connection
+                connection.execute("COMMIT")
+            except BaseException:
+                try:
+                    connection.execute("ROLLBACK")
+                except Exception:  # noqa: BLE001 - the original error matters more
+                    pass
+                raise
 
     def _execute(self, connection: Any, statement: str, params: tuple = ()) -> Any:
         return connection.execute(self._dialect.sql(statement), params)
 
+    def migrate(self) -> list[int]:
+        """Apply pending schema migrations; returns the versions applied."""
+        with self._connection() as connection:
+            self._dialect.begin_migration(connection)
+            try:
+                applied = apply_migrations(
+                    connection, self._dialect.name, self._dialect.placeholder, _now()
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                try:
+                    connection.execute("ROLLBACK")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+        return applied
+
+    def schema_version(self) -> int:
+        """Highest migration version recorded in the database."""
+        with self._connection() as connection:
+            row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        return int(row[0] or 0)
+
+    def ping(self) -> None:
+        """Raise ``DatabaseUnavailable`` unless the database answers a trivial query."""
+        with self._connection() as connection:
+            connection.execute("SELECT 1").fetchone()
+
+    def query(self, statement: str, params: tuple = ()) -> list[tuple]:
+        """Run a read-only query written with ``?`` placeholders; for reports."""
+        with self._connection() as connection:
+            return [tuple(row) for row in self._execute(connection, statement, params).fetchall()]
+
+    # -- ledger ------------------------------------------------------------------------
+
     def balance(self, email: str) -> int:
         """Words the account has left."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             row = self._execute(
                 connection,
                 "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
@@ -187,7 +278,7 @@ class AccountStore:
         if words <= 0:
             raise ValueError("A credit must be a positive number of words.")
         # The UNIQUE ref makes a repeated credit insert nothing, however many sessions try it.
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             cursor = self._execute(
                 connection,
                 "INSERT INTO ledger (email, delta, reason, ref, created_at) "
@@ -208,33 +299,27 @@ class AccountStore:
         if words <= 0:
             return self.balance(email)
         email = normalise_email(email)
-        with closing(self._connect()) as connection:
-            self._dialect.begin_account_transaction(connection, email)
-            try:
-                available = int(
-                    self._execute(
-                        connection,
-                        "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
-                        (email,),
-                    ).fetchone()[0]
-                )
-                if available < words:
-                    raise InsufficientBalance(f"{words} words needed, {available} available.")
+        with self._transaction(email) as connection:
+            available = int(
                 self._execute(
                     connection,
-                    "INSERT INTO ledger (email, delta, reason, ref, created_at) "
-                    "VALUES (?, ?, ?, NULL, ?)",
-                    (email, -words, reason, _now()),
-                )
-                connection.execute("COMMIT")
-            except BaseException:
-                connection.execute("ROLLBACK")
-                raise
+                    "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
+                    (email,),
+                ).fetchone()[0]
+            )
+            if available < words:
+                raise InsufficientBalance(f"{words} words needed, {available} available.")
+            self._execute(
+                connection,
+                "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                "VALUES (?, ?, ?, NULL, ?)",
+                (email, -words, reason, _now()),
+            )
         return available - words
 
     def history(self, email: str, limit: int = 20) -> list[LedgerEntry]:
         """Most recent ledger entries, newest first."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             rows = self._execute(
                 connection,
                 "SELECT delta, reason, created_at FROM ledger WHERE email = ? "
@@ -243,9 +328,60 @@ class AccountStore:
             ).fetchall()
         return [LedgerEntry(delta=row[0], reason=row[1], created_at=row[2]) for row in rows]
 
+    # -- accounts ----------------------------------------------------------------------
+
+    def touch_account(self, email: str) -> bool:
+        """Record that the account was seen now; returns whether it is new."""
+        email = normalise_email(email)
+        now = _now()
+        with self._connection() as connection:
+            cursor = self._execute(
+                connection,
+                "INSERT INTO accounts (email, created_at, last_seen_at) VALUES (?, ?, ?) "
+                "ON CONFLICT DO NOTHING",
+                (email, now, now),
+            )
+            if cursor.rowcount == 1:
+                return True
+            self._execute(
+                connection,
+                "UPDATE accounts SET last_seen_at = ? WHERE email = ? AND last_seen_at < ?",
+                (now, email, now),
+            )
+        return False
+
+    def delete_account(self, email: str, email_hash: str) -> None:
+        """Delete everything held about the account except its purchase records.
+
+        The ledger, pending checkouts, usage, analytics events and finding feedback go. The
+        purchase records are kept for accounting, with the email replaced by
+        ``deleted:<email_hash>``. ``email_hash`` is the salted hash analytics uses.
+        """
+        email = normalise_email(email)
+        with self._transaction(email) as connection:
+            for statement in (
+                "DELETE FROM ledger WHERE email = ?",
+                "DELETE FROM pending_checkouts WHERE email = ?",
+                "DELETE FROM usage WHERE email = ?",
+                "DELETE FROM accounts WHERE email = ?",
+            ):
+                self._execute(connection, statement, (email,))
+            for statement in (
+                "DELETE FROM events WHERE user_hash = ?",
+                "DELETE FROM finding_feedback WHERE user_hash = ?",
+            ):
+                self._execute(connection, statement, (email_hash,))
+            self._execute(
+                connection,
+                "UPDATE purchases SET email = ?, updated_at = ? WHERE email = ?",
+                (f"{DELETED_PREFIX}{email_hash}", _now(), email),
+            )
+
+    # -- checkouts and purchases -------------------------------------------------------
+
     def add_pending_checkout(self, session_id: str, email: str, plan_id: str) -> None:
         """Remember a checkout that has been started but not yet settled."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             self._execute(
                 connection,
                 "INSERT INTO pending_checkouts (session_id, email, plan_id, created_at) "
@@ -253,9 +389,30 @@ class AccountStore:
                 (session_id, normalise_email(email), plan_id, _now()),
             )
 
+    def record_checkout_started(
+        self, session_id: str, email: str, plan_id: str, words: int
+    ) -> None:
+        """Record a new checkout as pending and as an open purchase, in one transaction."""
+        email = normalise_email(email)
+        now = _now()
+        with self._transaction(email) as connection:
+            self._execute(
+                connection,
+                "INSERT INTO pending_checkouts (session_id, email, plan_id, created_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (session_id, email, plan_id, now),
+            )
+            self._execute(
+                connection,
+                "INSERT INTO purchases (stripe_session_id, email, plan_id, words, status, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?) "
+                "ON CONFLICT DO NOTHING",
+                (session_id, email, plan_id, words, now, now),
+            )
+
     def pending_checkouts(self, email: str) -> list[str]:
         """Checkout session ids started by the account and not yet settled."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             rows = self._execute(
                 connection,
                 "SELECT session_id FROM pending_checkouts WHERE email = ? "
@@ -266,23 +423,257 @@ class AccountStore:
 
     def remove_pending_checkout(self, session_id: str) -> None:
         """Forget a checkout that has been settled or has expired."""
-        with closing(self._connect()) as connection:
+        with self._connection() as connection:
             self._execute(
                 connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
             )
 
+    def purchase(self, session_id: str) -> PurchaseRecord | None:
+        """The purchase record for a Checkout Session, if there is one."""
+        with self._connection() as connection:
+            row = self._execute(
+                connection,
+                "SELECT stripe_session_id, email, plan_id, words, status, amount_total, "
+                "currency, created_at, credited_at FROM purchases WHERE stripe_session_id = ?",
+                (session_id,),
+            ).fetchone()
+        return PurchaseRecord(*row) if row else None
 
-def open_store(database_url: str | None, sqlite_path: Path | str) -> AccountStore:
-    """Open the ledger in PostgreSQL if ``database_url`` is set, otherwise in SQLite.
+    def is_credited(self, session_id: str) -> bool:
+        """Whether the ledger already holds the credit for a Checkout Session."""
+        with self._connection() as connection:
+            row = self._execute(
+                connection, "SELECT 1 FROM ledger WHERE ref = ?", (f"stripe:{session_id}",)
+            ).fetchone()
+        return row is not None
 
-    The URL is never included in an error message, because it holds the password.
-    """
+    def credit_purchase(
+        self,
+        session_id: str,
+        email: str,
+        plan_id: str,
+        words: int,
+        reason: str,
+        amount_total: int | None = None,
+        currency: str | None = None,
+    ) -> bool:
+        """Credit a paid checkout once and mark its purchase credited, in one transaction.
+
+        Returns whether words were added. The ledger's UNIQUE ref ``stripe:<session id>``
+        makes a second credit impossible, whichever path (return, webhook, reconciliation,
+        older code) got there first.
+        """
+        if words <= 0:
+            raise ValueError("A credit must be a positive number of words.")
+        email = normalise_email(email)
+        currency = currency.lower() if currency else None
+        now = _now()
+        with self._transaction(email) as connection:
+            cursor = self._execute(
+                connection,
+                "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (email, words, reason, f"stripe:{session_id}", now),
+            )
+            added = cursor.rowcount == 1
+            self._execute(
+                connection,
+                "INSERT INTO purchases (stripe_session_id, email, plan_id, words, amount_total, "
+                "currency, status, created_at, updated_at, credited_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'credited', ?, ?, ?) "
+                "ON CONFLICT (stripe_session_id) DO UPDATE SET status = 'credited', "
+                "credited_at = COALESCE(purchases.credited_at, excluded.credited_at), "
+                "amount_total = COALESCE(excluded.amount_total, purchases.amount_total), "
+                "currency = COALESCE(excluded.currency, purchases.currency), "
+                "updated_at = excluded.updated_at",
+                (session_id, email, plan_id, words, amount_total, currency, now, now, now),
+            )
+            self._execute(
+                connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
+            )
+        return added
+
+    def set_purchase_status(
+        self,
+        session_id: str,
+        status: str,
+        *,
+        email: str | None = None,
+        plan_id: str | None = None,
+        words: int | None = None,
+        amount_total: int | None = None,
+        currency: str | None = None,
+    ) -> str | None:
+        """Move a purchase to ``open``, ``processing``, ``failed`` or ``expired``.
+
+        A purchase never moves back (see ``PURCHASE_RANK``), so a late event cannot undo a
+        credit. A failed or expired checkout is also dropped from the pending list. A purchase
+        with no record is created when its email, plan and words are known. Returns the
+        status the purchase ends with, or ``None`` if there is no record.
+        """
+        if status not in PURCHASE_RANK or status == "credited":
+            raise ValueError(f"Unsupported purchase status: {status}")
+        lower = [name for name, rank in PURCHASE_RANK.items() if rank < PURCHASE_RANK[status]]
+        currency = currency.lower() if currency else None
+        now = _now()
+        key = normalise_email(email) if email else session_id
+        with self._transaction(key) as connection:
+            if lower:
+                marks = ", ".join("?" for _ in lower)
+                # The status condition sits in the UPDATE itself, so under PostgreSQL's READ
+                # COMMITTED a concurrent credit that commits first is seen and kept.
+                self._execute(
+                    connection,
+                    "UPDATE purchases SET status = ?, updated_at = ?, "
+                    "amount_total = COALESCE(?, amount_total), currency = COALESCE(?, currency) "
+                    f"WHERE stripe_session_id = ? AND status IN ({marks})",
+                    (status, now, amount_total, currency, session_id, *lower),
+                )
+            row = self._execute(
+                connection,
+                "SELECT status FROM purchases WHERE stripe_session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None and email and plan_id and words and words > 0:
+                self._execute(
+                    connection,
+                    "INSERT INTO purchases (stripe_session_id, email, plan_id, words, "
+                    "amount_total, currency, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    (session_id, normalise_email(email), plan_id, words, amount_total,
+                     currency, status, now, now),
+                )
+                row = (status,)
+            if status in {"failed", "expired"}:
+                self._execute(
+                    connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
+                )
+        return row[0] if row else None
+
+    # -- usage and analytics -----------------------------------------------------------
+
+    def record_usage(
+        self,
+        email: str,
+        words_charged: int,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_micro_usd: int,
+    ) -> None:
+        """Record what one rewrite cost."""
+        with self._connection() as connection:
+            self._execute(
+                connection,
+                "INSERT INTO usage (email, words_charged, model, input_tokens, output_tokens, "
+                "cost_micro_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (normalise_email(email), words_charged, model, input_tokens, output_tokens,
+                 cost_micro_usd, _now()),
+            )
+
+    def insert_event(
+        self, event: str, user_hash: str | None, session_id: str | None, props: str,
+        created_at: str | None = None,
+    ) -> None:
+        """Store one analytics event; the caller has already cleaned it."""
+        with self._connection() as connection:
+            self._execute(
+                connection,
+                "INSERT INTO events (event, user_hash, session_id, props, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event, user_hash, session_id, props, created_at or _now()),
+            )
+
+    def insert_feedback(
+        self,
+        finding_key: str,
+        category: str,
+        severity: str,
+        useful: bool,
+        user_hash: str | None,
+        session_id: str | None,
+        created_at: str | None = None,
+    ) -> None:
+        """Store one useful or not-useful vote on a finding."""
+        with self._connection() as connection:
+            self._execute(
+                connection,
+                "INSERT INTO finding_feedback (finding_key, category, severity, useful, "
+                "user_hash, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (finding_key, category, severity, int(bool(useful)), user_hash, session_id,
+                 created_at or _now()),
+            )
+
+
+def _dialect_for(database_url: str | None, sqlite_path: Path | str, connect_timeout: int) -> Any:
     url = (database_url or "").strip()
     if not url:
-        return AccountStore(sqlite_path)
+        return _SqliteDialect(sqlite_path)
     if not url.lower().startswith(_POSTGRES_SCHEMES):
         raise ValueError(
             "DATABASE_URL must be a PostgreSQL URL starting with postgresql:// "
             "(or postgres://). Leave it blank to use the local SQLite ledger."
         )
-    return AccountStore(dialect=_PostgresDialect(url))
+    return _PostgresDialect(url, connect_timeout=connect_timeout)
+
+
+def read_schema_version(
+    database_url: str | None,
+    sqlite_path: Path | str,
+    connect_timeout: int = DEFAULT_CONNECT_TIMEOUT,
+) -> int:
+    """The database's schema version without changing anything; 0 if it has none yet."""
+    if not (database_url or "").strip() and not Path(sqlite_path).exists():
+        return 0
+    dialect = _dialect_for(database_url, sqlite_path, connect_timeout)
+    try:
+        connection = dialect.connect()
+    except dialect.operational_errors as exc:
+        raise DatabaseUnavailable() from exc
+    try:
+        if dialect.name == "sqlite":
+            check = (
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'schema_migrations'"
+            )
+        else:
+            check = "SELECT 1 WHERE to_regclass('schema_migrations') IS NOT NULL"
+        if connection.execute(check).fetchone() is None:
+            return 0
+        row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        return int(row[0] or 0) if row else 0
+    except dialect.operational_errors as exc:
+        raise DatabaseUnavailable() from exc
+    finally:
+        connection.close()
+
+
+_open_failures: dict[str, float] = {}
+_open_lock = threading.Lock()
+
+
+def open_store(
+    database_url: str | None,
+    sqlite_path: Path | str,
+    connect_timeout: int = DEFAULT_CONNECT_TIMEOUT,
+) -> AccountStore:
+    """Open the ledger in PostgreSQL if ``database_url`` is set, otherwise in SQLite.
+
+    Pending migrations are applied. The URL is never included in an error message, because
+    it holds the password. ``DatabaseUnavailable`` is raised if the database cannot be
+    reached, and raised again at once for ``RETRY_AFTER_SECONDS`` after a failure.
+    """
+    url = (database_url or "").strip()
+    dialect = _dialect_for(url, sqlite_path, connect_timeout)
+    if not url:
+        return AccountStore(dialect=dialect)
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    with _open_lock:
+        if time.monotonic() < _open_failures.get(key, 0.0):
+            raise DatabaseUnavailable()
+    try:
+        return AccountStore(dialect=dialect)
+    except DatabaseUnavailable:
+        with _open_lock:
+            _open_failures[key] = time.monotonic() + RETRY_AFTER_SECONDS
+        raise

@@ -7,27 +7,42 @@ import difflib
 import hashlib
 import logging
 import re
+import time
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
 import streamlit as st
 
-from accounts.store import AccountStore, open_store
+import analytics
+import handover
+from accounts.auth import auth_configured, identity_email, signed_in
+from accounts.store import AccountStore, DatabaseUnavailable, open_store
+from admin.metrics import is_admin
+from admin.page import render_admin_page
+from analytics.monitoring import init_monitoring
 from billing.plans import load_plans
 from billing.service import settle_checkouts, start_checkout
 from billing.stripe_gateway import BillingError, StripeGateway
 from config import (
+    ADMIN_EMAILS,
+    ANALYTICS_SALT,
     APP_BASE_URL,
+    APP_ENV,
     APP_NAME,
     ASSETS_DIR,
     CONTACT_EMAIL,
+    DATABASE_CONNECT_TIMEOUT,
     DATABASE_URL,
     DB_PATH,
     DEV_MODE,
     FREE_TRIAL_WORDS,
+    IS_PRODUCTION,
     OPENAI_MODEL,
+    SENTRY_DSN,
+    STRIPE_PRICE_IDS,
     STRIPE_SECRET_KEY,
+    startup_problems,
 )
 from feedback.ai_suggestions import RewriteError
 from feedback.citation_checker import analyse_citations, split_reference_list
@@ -494,19 +509,29 @@ def render_legal_page(page: str) -> None:
 
 @st.cache_resource
 def account_store() -> AccountStore:
-    """The word-allowance ledger, shared by all sessions."""
-    return open_store(DATABASE_URL, DB_PATH)
+    """The ledger and account records, shared by all sessions.
+
+    Raises ``DatabaseUnavailable`` if the database cannot be reached. A failure is not
+    cached, so a later run tries again; callers catch it and keep the free checks working.
+    """
+    store = open_store(DATABASE_URL, DB_PATH, connect_timeout=DATABASE_CONNECT_TIMEOUT)
+    analytics.configure(store, ANALYTICS_SALT)
+    return store
 
 
 @st.cache_resource
 def billing_gateway() -> StripeGateway | None:
-    """The Stripe gateway, or ``None`` when payments are not configured."""
+    """The Stripe gateway, or ``None`` when payments are not configured or not allowed.
+
+    A live key outside production, or a test key in production, is refused.
+    """
     if not STRIPE_SECRET_KEY:
         return None
     try:
-        return StripeGateway(STRIPE_SECRET_KEY)
-    except BillingError:
-        LOGGER.exception("Stripe is configured but unavailable")
+        return StripeGateway(STRIPE_SECRET_KEY, app_env=APP_ENV)
+    except BillingError as exc:
+        # The message names the setting only; it never contains the key.
+        LOGGER.error("Payments are off: %s", exc)
         return None
 
 
@@ -521,57 +546,103 @@ def plan_price(price_id: str) -> str:
 
 
 def current_email() -> str | None:
-    """Email of the signed-in account, or ``None`` for a visitor."""
+    """Email of the signed-in account, or ``None`` for a visitor.
+
+    The email comes only from the identity token (``st.user``); an address the provider
+    marks as unverified is refused.
+    """
     if DEV_MODE:
         return DEV_EMAIL
-    try:
-        if st.user.is_logged_in:
-            return st.user.get("email") or None
-    except Exception:
-        return None
-    return None
+    return identity_email()
 
 
 def start_sign_in() -> None:
-    """Send the visitor to the sign-in provider."""
+    """Send the visitor to the sign-in provider, keeping the open manuscript for their return.
+
+    The document is held in memory for 15 minutes under a random token that a first-party
+    cookie carries across the redirect; ``main`` restores it when the visitor comes back.
+    """
+    token = None
+    source = st.session_state.get("source_document")
+    if not source and st.session_state.get("file_name") == SAMPLE_NAME and SAMPLE_PATH.exists():
+        source = (SAMPLE_PATH.name, SAMPLE_PATH.read_bytes(), SAMPLE_NAME)
+    if source and st.session_state.get("raw_text"):
+        token = handover.stash(*source)
+        if token:
+            st.html(handover.set_cookie_script(token), unsafe_allow_javascript=True)
+            # Give the browser time to run the script before the sign-in redirect arrives.
+            time.sleep(handover.COOKIE_SETTLE_SECONDS)
     try:
         st.login()
     except Exception:
+        handover.claim(token)  # nobody will come back for it
         LOGGER.exception("Sign-in is not configured")
         st.error("Sign-in is not available yet. Please try again later.")
 
 
 def sync_account() -> None:
-    """Grant the free trial once and credit any payment the visitor is returning from."""
-    email = current_email()
-    store = account_store()
-    if email:
-        store.ensure_trial(email, FREE_TRIAL_WORDS)
+    """Record the sign-in, grant the free trial once, and settle a payment being returned from.
 
+    Runs on every page. If the database is down the page carries on without accounts.
+    """
+    email = current_email()
     outcome = st.query_params.get("checkout")
+    try:
+        store = account_store()
+        if email and st.session_state.get("synced_email") != email:
+            new_account = store.touch_account(email)
+            store.ensure_trial(email, FREE_TRIAL_WORDS)
+            st.session_state.synced_email = email
+            analytics.track("sign_in", email, new_account=new_account)
+    except DatabaseUnavailable:
+        LOGGER.warning("Account database unavailable; continuing without accounts")
+        if outcome == "success":
+            st.warning(
+                "Your payment went through, but we cannot update your balance just now. "
+                "The words will be added automatically; please check again in a few minutes."
+            )
+            st.query_params.clear()
+        return
+
     if not outcome:
         return
-    if outcome == "success":
-        gateway = billing_gateway()
-        added = (
-            settle_checkouts(
-                store,
-                gateway,
-                load_plans(BILLING_PLANS_PATH),
-                email=email,
-                session_id=st.query_params.get("session_id"),
+    gateway = billing_gateway()
+    plans = load_plans(BILLING_PLANS_PATH, STRIPE_PRICE_IDS)
+    returned_id = str(st.query_params.get("session_id") or "")
+    # The id is only a hint: the session is read from Stripe and credited to its own buyer.
+    returned_id = returned_id if returned_id.startswith("cs_") and len(returned_id) < 256 else ""
+    try:
+        if outcome == "success":
+            added = (
+                settle_checkouts(
+                    store, gateway, plans, email=email, session_id=returned_id or None,
+                    source="return",
+                )
+                if gateway
+                else 0
             )
-            if gateway
-            else 0
+            st.success(
+                f"Payment received: {added:,} words added to your account. If you have a "
+                "manuscript open in another tab, go back to it and press Refresh my balance."
+                if added
+                else "Thank you. Your payment has been received. If the words are not in your "
+                "balance yet, press Refresh my balance in the account menu in a minute."
+            )
+        elif outcome == "cancelled":
+            if gateway and email:
+                # Credit anything paid in another tab before the cancelled one.
+                settle_checkouts(store, gateway, plans, email=email, source="return")
+            st.info(
+                "The payment was cancelled. You have not been charged. The unfinished payment "
+                "page closes by itself; you can start a new purchase from the account menu."
+            )
+    except DatabaseUnavailable:
+        LOGGER.warning("Account database unavailable while settling a checkout")
+        st.warning(
+            "We cannot update your balance just now. Any payment you made will be added "
+            "automatically; please check again in a few minutes."
         )
-        st.success(
-            f"Payment received: {added:,} words added to your account. If you have a "
-            "manuscript open in another tab, go back to it and press Refresh my balance."
-            if added
-            else "Thank you. Your payment has been recorded."
-        )
-    elif outcome == "cancelled":
-        st.info("The payment was cancelled. You have not been charged.")
+    st.session_state.pop("checkout_url", None)
     st.query_params.clear()
 
 
@@ -580,19 +651,32 @@ def refresh_balance() -> None:
     email = current_email()
     gateway = billing_gateway()
     if email and gateway:
-        settle_checkouts(account_store(), gateway, load_plans(BILLING_PLANS_PATH), email=email)
+        try:
+            settle_checkouts(
+                account_store(), gateway, load_plans(BILLING_PLANS_PATH, STRIPE_PRICE_IDS),
+                email=email, source="refresh",
+            )
+        except DatabaseUnavailable:
+            st.toast("Your balance cannot be refreshed just now. Please try again in a minute.")
 
 
 def add_test_words() -> None:
     """Credit words without payment. Offered in development mode only."""
     if DEV_MODE:
-        account_store().add_words(DEV_EMAIL, 5000, "Test words (development)")
+        try:
+            account_store().add_words(DEV_EMAIL, 5000, "Test words (development)")
+        except DatabaseUnavailable:
+            st.toast("The account database is not available.")
 
 
 def render_buy_options(email: str) -> None:
     """Offer the word packs that have a Stripe price."""
     gateway = billing_gateway()
-    plans = [plan for plan in load_plans(BILLING_PLANS_PATH).values() if plan.configured]
+    plans = [
+        plan
+        for plan in load_plans(BILLING_PLANS_PATH, STRIPE_PRICE_IDS).values()
+        if plan.configured
+    ]
     if not gateway or not plans:
         st.caption("Buying more words is not available yet.")
         return
@@ -606,7 +690,7 @@ def render_buy_options(email: str) -> None:
                 st.session_state.checkout_url = start_checkout(
                     account_store(), gateway, plan, email, APP_BASE_URL
                 )
-            except BillingError:
+            except (BillingError, DatabaseUnavailable):
                 LOGGER.exception("Could not start checkout")
                 st.error("We could not start the payment. Please try again in a moment.")
     if st.session_state.get("checkout_url"):
@@ -627,12 +711,35 @@ def render_account() -> None:
     """Render the sign-in button, or the account menu with the word balance."""
     email = current_email()
     if not email:
+        if not DEV_MODE and signed_in():
+            # Signed in, but the identity token holds no verified email address.
+            with st.popover("Account", use_container_width=True):
+                st.caption(
+                    "Your sign-in did not give us a verified email address, so we cannot open "
+                    "an account. Sign out and sign in with another account."
+                )
+                st.button("Sign out", on_click=st.logout, use_container_width=True)
+            return
         if st.button("Sign in", use_container_width=True):
             start_sign_in()
         return
 
-    store = account_store()
-    with st.popover(f"{store.balance(email):,} words left", use_container_width=True):
+    try:
+        store = account_store()
+        balance = store.balance(email)
+        history = store.history(email, limit=8)
+    except DatabaseUnavailable:
+        with st.popover("Account", use_container_width=True):
+            st.caption(f"Signed in as {email}")
+            st.warning(
+                "Your account cannot be reached just now. The checks and the report still "
+                "work; please try again in a minute."
+            )
+            if not DEV_MODE:
+                st.button("Sign out", on_click=st.logout, use_container_width=True)
+        return
+
+    with st.popover(f"{balance:,} words left", use_container_width=True):
         st.caption(f"Signed in as {email}")
         st.write(
             "Checks and reports are free. A rewrite uses one word of your allowance for "
@@ -642,7 +749,6 @@ def render_account() -> None:
         if DEV_MODE:
             st.button("Add 5,000 test words", on_click=add_test_words, use_container_width=True)
 
-        history = store.history(email, limit=8)
         if history:
             st.markdown("**Recent activity**")
             for entry in history:
@@ -650,6 +756,33 @@ def render_account() -> None:
         if not DEV_MODE:
             st.button("Sign out", on_click=st.logout, use_container_width=True)
 
+        if st.toggle("Delete my account", key="delete_account_open"):
+            st.caption(
+                "This deletes your word balance and history, any unfinished payments, and the "
+                "usage and feedback records linked to you. Records of completed purchases are "
+                "kept for accounting, with your email replaced by an anonymous code. Unused "
+                "words are lost. This cannot be undone."
+            )
+            confirm = st.text_input("Type DELETE to confirm", key="delete_account_confirm")
+            if st.button(
+                "Delete my account permanently",
+                type="primary",
+                disabled=confirm.strip().upper() != "DELETE",
+                use_container_width=True,
+            ):
+                try:
+                    store.delete_account(email, analytics.user_hash(email))
+                except DatabaseUnavailable:
+                    st.error("We could not delete your account just now. Please try again.")
+                else:
+                    # Counted without the user, so nothing links the deletion back to them.
+                    analytics.track("account_deleted")
+                    st.session_state.pop("synced_email", None)
+                    st.session_state.pop("checkout_url", None)
+                    if DEV_MODE:
+                        st.success("The development account has been deleted.")
+                    else:
+                        st.logout()
 
 
 # ---------------------------------------------------------------------------
@@ -2008,13 +2141,38 @@ def render_export_cards() -> None:
 def main() -> None:
     """Run the Streamlit application."""
     apply_css()
+    init_monitoring(SENTRY_DSN, APP_ENV)
     page = st.query_params.get("page")
     if page in LEGAL_PAGES:
         render_legal_page(page)
         return
 
+    # Settings that would lose money or data stop a production app; values are never shown.
+    problems = startup_problems(auth_configured() if IS_PRODUCTION else None)
+    if problems:
+        st.error(
+            "ScholarFix cannot start because some settings are missing or unsafe:\n\n"
+            + "\n".join(f"- {problem}" for problem in problems)
+            if IS_PRODUCTION
+            else "Configuration problems:\n\n" + "\n".join(f"- {problem}" for problem in problems)
+        )
+        if IS_PRODUCTION:
+            st.stop()
+
     init_session_state()
+    # Back from sign-in: restore the manuscript kept for this browser, once.
+    handover_token = handover.token_from_cookies(st.context.cookies)
+    if handover_token and not st.session_state.get("handover_checked"):
+        st.session_state.handover_checked = True
+        st.html(handover.clear_cookie_script(), unsafe_allow_javascript=True)
+        document = handover.claim(handover_token)
+        if document and not st.session_state.raw_text:
+            load_document(*document)
     sync_account()
+
+    if page == "admin":
+        render_admin_page(account_store, is_admin(current_email(), ADMIN_EMAILS))
+        return
 
     if page in INFO_PAGES:
         render_info_page(page)
