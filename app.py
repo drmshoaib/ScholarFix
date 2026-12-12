@@ -39,6 +39,7 @@ from config import (
     FREE_TRIAL_WORDS,
     IS_PRODUCTION,
     OPENAI_MODEL,
+    REWRITE_MAX_WORDS_PER_REQUEST,
     SENTRY_DSN,
     STRIPE_PRICE_IDS,
     STRIPE_SECRET_KEY,
@@ -71,6 +72,8 @@ from feedback.rewrite import (
     plan_latex_passages,
     plan_passages,
     rewrite_passages,
+    rewrite_usage,
+    words_needed,
 )
 from parsers import extract_document
 from reports.docx_generator import generate_tracked_changes_docx
@@ -105,6 +108,8 @@ CONTACT_MARKER = "{{CONTACT}}"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MIN_DOCUMENT_WORDS = 20
 MAX_DOCUMENT_CHARS = 2_000_000
+# File types analytics may name; anything else is counted as "other".
+UPLOAD_TYPES = frozenset({"pdf", "docx", "tex"})
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -184,6 +189,7 @@ def init_session_state() -> None:
     defaults = {
         "file_name": None,
         "file_type": "",
+        "source_document": None,
         "failed_upload": None,
         "finding_feedback": {},
         "raw_text": "",
@@ -292,8 +298,16 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
         show_upload_problem(*failed[1:])
         return False
 
+    suffix = Path(name).suffix.lower().lstrip(".")
+    if label == SAMPLE_NAME:
+        file_type = "sample"
+    else:
+        file_type = suffix if suffix in UPLOAD_TYPES else "other"
+    analytics.track("upload", current_email(), file_type=file_type, size_kb=len(data) // 1024)
+
     def fail(kind: str, detail: int = 0) -> bool:
         st.session_state.failed_upload = ((name, len(data)), kind, name, detail)
+        analytics.track("extract_failed", current_email(), file_type=file_type, error=kind)
         show_upload_problem(kind, name, detail)
         return False
 
@@ -306,8 +320,14 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
         st.write("Extracting the text...")
         try:
             raw_text, check_text = extract_document(name, data)
-        except Exception:
-            LOGGER.exception("File extraction failed for %s", name)
+        except Exception as exc:
+            # The file name and the parser's message can quote the manuscript, so neither is
+            # logged.
+            LOGGER.error(
+                "File extraction failed (%s, %s)",
+                Path(name).suffix.lower() or "no suffix",
+                type(exc).__name__,
+            )
             raw_text = check_text = ""
             problem = ("unreadable", 0)
         raw_text = raw_text.strip()
@@ -344,7 +364,20 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
             st.session_state.open_tool = None
             # Feedback belongs to the report it was given on.
             st.session_state.finding_feedback = {}
+            # Kept so that start_sign_in can carry the document across the sign-in redirect.
+            st.session_state.source_document = None if current_email() else (name, data, label)
             refresh_findings()
+            counts = count_by_severity(st.session_state.findings)
+            analytics.track(
+                "report_ok",
+                current_email(),
+                file_type=file_type,
+                findings=len(st.session_state.findings),
+                high=counts["high"],
+                medium=counts["medium"],
+                low=counts["low"],
+                words=words,
+            )
             status.update(label="Report ready", state="complete", expanded=False)
 
     if problem:
@@ -358,6 +391,7 @@ def reset_document() -> None:
     st.session_state.file_name = None
     st.session_state.raw_text = ""
     st.session_state.check_text = ""
+    st.session_state.source_document = None
 
 
 def is_sample() -> bool:
@@ -708,6 +742,17 @@ def render_buy_options(email: str) -> None:
 
 
 def render_account() -> None:
+    """Render the account control; if the account service fails, say so and carry on."""
+    try:
+        render_account_menu()
+    except DatabaseUnavailable:
+        st.caption(SERVICE_MESSAGES["accounts"])
+    except Exception as exc:  # noqa: BLE001 - the page must still load
+        LOGGER.error("Account menu failed (%s)", type(exc).__name__)
+        st.caption(SERVICE_MESSAGES["accounts"])
+
+
+def render_account_menu() -> None:
     """Render the sign-in button, or the account menu with the word balance."""
     email = current_email()
     if not email:
@@ -964,7 +1009,7 @@ def render_pricing() -> None:
     ]
     # List packs only when they can be bought, as the account menu does.
     packs = (
-        pack_lines(load_plans(BILLING_PLANS_PATH).values(), plan_price)
+        pack_lines(load_plans(BILLING_PLANS_PATH, STRIPE_PRICE_IDS).values(), plan_price)
         if billing_gateway()
         else []
     )
@@ -993,6 +1038,9 @@ PRIVACY_HTML = (
 
 def render_landing() -> None:
     """Explain the product in one screen and take the first upload."""
+    if not st.session_state.get("landing_tracked"):
+        st.session_state.landing_tracked = True
+        analytics.track("landing_view")
     render_nav()
     st.html(
         '<div class="hero">'
@@ -1234,12 +1282,37 @@ def finding_key(finding) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
 
 
+def analytics_finding_key(finding) -> str:
+    """A key for counting feedback by kind of finding, built from no manuscript text.
+
+    The first 16 hex characters of a SHA-256 over the category, the severity and the title
+    with every run of digits replaced by ``#``. Titles are fixed phrases with counts in them
+    ("2 acronyms never spelled out"), so findings of one kind share a key.
+    """
+    template = re.sub(r"\d+", "#", finding.title)
+    text = f"{finding.category}|{finding.severity}|{template}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 def record_finding_feedback(finding, useful: bool) -> None:
     """Remember whether the author found a finding useful (button callback).
 
-    For now the choice is only held in the session, under ``finding_feedback``.
+    The choice is held in the session, under ``finding_feedback``, and counted once in
+    analytics by kind of finding. Only the key, category, severity and choice are sent, never
+    the title, detail or quotes. Each finding's choice is counted once per session, even if
+    pressed again; a changed choice is counted again.
     """
-    st.session_state.setdefault("finding_feedback", {})[finding_key(finding)] = bool(useful)
+    useful = bool(useful)
+    st.session_state.setdefault("finding_feedback", {})[finding_key(finding)] = useful
+    # Per finding, not per kind: two findings of one kind each count once.
+    recorded = st.session_state.setdefault("feedback_recorded", {})
+    if recorded.get(finding_key(finding)) == useful:
+        return
+    recorded[finding_key(finding)] = useful
+    analytics.record_finding_feedback(
+        analytics_finding_key(finding), finding.category, finding.severity, useful,
+        current_email(),
+    )
 
 
 def clear_finding_feedback(finding) -> None:
@@ -1709,10 +1782,6 @@ def rewrite_choices() -> dict[str, str]:
 
 def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) -> None:
     """Rewrite the chosen part, charge for the checked rewrites only, and store the result."""
-    # Imported here so that this change stays inside run_rewrite; move them to the top on merge.
-    from config import REWRITE_MAX_WORDS_PER_REQUEST
-    from feedback.rewrite import rewrite_usage, words_needed
-
     latex = st.session_state.is_latex
     section = label.split(" (")[0]
     passages = plan_latex_passages(text) if latex else plan_passages(text)
@@ -1727,8 +1796,15 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
     # The allowance is checked before anything is sent, so a rewrite that cannot be paid for
     # costs nothing.
     email = current_email()
-    store = account_store()
-    balance = store.balance(email)
+    try:
+        store = account_store()
+        balance = store.balance(email)
+    except DatabaseUnavailable:
+        st.warning(
+            "Your account cannot be reached just now, so rewriting is paused. "
+            "The checks still work."
+        )
+        return
     if needed > balance:
         st.warning(
             f"This part is about {needed:,} words and you have {balance:,} left. "
@@ -1736,6 +1812,12 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         )
         return
 
+    # Only counts and short fixed labels are recorded: never the text, the section's name or
+    # an error message.
+    analytics.track(
+        "rewrite_attempt", email, words=needed, passages=len(passages), tone=tone,
+        amount=amount, model=OPENAI_MODEL, cut=was_cut,
+    )
     progress = st.progress(0.0, text="Rewriting...")
     try:
         items = rewrite_passages(
@@ -1754,6 +1836,10 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
     except RewriteError as exc:
         progress.empty()
         LOGGER.warning("Rewrite did not start: %s", exc.kind)
+        analytics.track(
+            "rewrite_failed", email, error=exc.kind, words=needed, model=OPENAI_MODEL,
+            amount=amount,
+        )
         if exc.kind == "credit":
             st.warning("You do not have enough words left for this part.")
         else:
@@ -1765,17 +1851,46 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
 
     usage = rewrite_usage(items, OPENAI_MODEL)
     failures = [item.failure for item in items if item.failure]
-    # Analytics: the usage record and events go here and below; see docs/work/C-rewriting.md.
     if not usage.passages_rewritten and set(failures) <= REWRITE_SERVICE_FAILURES:
         LOGGER.warning("Rewrite failed: %s", ", ".join(sorted(set(failures))))
+        # Requests that failed or were rejected still cost tokens, so the cost is recorded.
+        if usage.requests:
+            analytics.record_usage(
+                email, 0, usage.model, usage.input_tokens, usage.output_tokens,
+                usage.cost_micro_usd,
+            )
+        analytics.track(
+            "rewrite_failed", email,
+            error="unavailable" if "unavailable" in failures else sorted(set(failures))[0],
+            words=needed, failed=usage.passages_failed, model=usage.model, amount=amount,
+            cost_micro_usd=usage.cost_micro_usd,
+        )
         st.error(REWRITE_UNAVAILABLE if "unavailable" in failures else REWRITE_FAILED)
         if DEV_MODE:
             st.caption(f"Developer detail: {next(item.error for item in items if item.failure)}")
         return
 
     # Only rewrites that passed the checks are charged. Failed and rejected passages are free.
-    charged = min(usage.words_charged, store.balance(email))
-    remaining = store.charge(email, charged, f"Rewrite: {section}")
+    # The ledger reason holds the number of words only: section titles come from the manuscript.
+    charged = 0
+    try:
+        charged = min(usage.words_charged, store.balance(email))
+        remaining = store.charge(email, charged, f"Rewrite ({charged:,} words)")
+    except DatabaseUnavailable:
+        # The customer still sees the work they asked for.
+        LOGGER.error("A rewrite finished but could not be charged (database unavailable)")
+        charged = 0
+        remaining = None
+    analytics.record_usage(
+        email, charged, usage.model, usage.input_tokens, usage.output_tokens,
+        usage.cost_micro_usd,
+    )
+    analytics.track(
+        "rewrite_ok", email, words_charged=charged, paragraphs=usage.passages_rewritten,
+        failed=usage.passages_failed, cut=was_cut, model=usage.model, amount=amount,
+        input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+        cost_micro_usd=usage.cost_micro_usd,
+    )
     notes = []
     if was_cut:
         notes.append(
@@ -1792,7 +1907,10 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
         notes.append("Rewriting became temporarily unavailable part of the way through.")
     elif "stopped" in failures:
         notes.append("The rewriting service stopped responding part of the way through.")
-    notes.append(f"{charged:,} words used; {remaining:,} left.")
+    if remaining is None:
+        notes.append("Your word balance could not be updated just now.")
+    else:
+        notes.append(f"{charged:,} words used; {remaining:,} left.")
     st.session_state.rewrite_items = items
     st.session_state.rewrite_accepted = [item.changed for item in items]
     st.session_state.rewrite_section = section
@@ -1898,7 +2016,7 @@ def render_improve_step() -> None:
         st.html(
             '<div class="cta"><b>Sign in to ask for a rewrite.</b> New accounts start with '
             f"{FREE_TRIAL_WORDS:,} free words. "
-            "Signing in reloads the page, so you will need to upload your manuscript again. "
+            "Your manuscript stays open while you sign in. "
             "You can download the report without an account.</div>"
         )
         sign_in_col, skip_col, _ = st.columns([0.3, 0.3, 0.4])
@@ -1929,8 +2047,8 @@ def render_improve_step() -> None:
 
     try:
         balance = account_store().balance(current_email())
-    except Exception:
-        LOGGER.exception("Could not read the word balance")
+    except Exception as exc:
+        LOGGER.error("Could not read the word balance (%s)", type(exc).__name__)
         st.error(SERVICE_MESSAGES["accounts"])
         return
     needed = len(choices[part].split())
@@ -1948,21 +2066,23 @@ def render_improve_step() -> None:
     notes = ["This sends the chosen part to OpenAI. Nothing else leaves the app."]
     if st.session_state.is_latex:
         notes.append(
-            "The rewrite is told to leave LaTeX commands, equations and citations as written; "
-            "check that it has."
+            "Each rewrite is checked: a paragraph whose citations, numbers, equations or "
+            "labels would change is kept as written and not charged."
         )
-    if len(choices[part]) > REWRITE_MAX_CHARS:
+    if len(choices[part]) > REWRITE_MAX_CHARS or needed > REWRITE_MAX_WORDS_PER_REQUEST:
         notes.append(
-            f"One request covers {REWRITE_MAX_CHARS:,} characters (about six pages); "
-            "a longer part is rewritten from its beginning."
+            f"One rewrite covers {REWRITE_MAX_CHARS:,} characters or "
+            f"{REWRITE_MAX_WORDS_PER_REQUEST:,} words (about six pages); a longer part is "
+            "rewritten from its beginning."
         )
     st.caption(" ".join(notes))
 
     if run:
         try:
             run_rewrite(part, choices[part], tone, audience, amount)
-        except Exception:
-            LOGGER.exception("The rewrite failed")
+        except Exception as exc:
+            # An error from the rewrite can quote the manuscript, so only its type is logged.
+            LOGGER.error("The rewrite failed (%s)", type(exc).__name__)
             st.error(SERVICE_MESSAGES["rewrite"])
     if st.session_state.rewrite_items:
         render_rewrite_review()
@@ -1994,8 +2114,12 @@ def build_download(builder, *args) -> bytes | None:
     """Build a downloadable file, or return ``None`` and log the failure."""
     try:
         return builder(*args)
-    except Exception:
-        LOGGER.exception("Could not build %s", getattr(builder, "__name__", "a download"))
+    except Exception as exc:
+        # The error can quote the manuscript, so only its type is logged.
+        LOGGER.error(
+            "Could not build %s (%s)", getattr(builder, "__name__", "a download"),
+            type(exc).__name__,
+        )
         return None
 
 
@@ -2160,6 +2284,17 @@ def main() -> None:
             st.stop()
 
     init_session_state()
+    # Accounts come first, so that analytics has its store before the document is loaded.
+    # A failure here never stops the free checks.
+    try:
+        sync_account()
+    except DatabaseUnavailable:
+        LOGGER.warning("Account database unavailable; continuing without accounts")
+        st.warning(SERVICE_MESSAGES["accounts"])
+    except Exception as exc:  # noqa: BLE001 - the page must still load
+        LOGGER.error("Account sync failed (%s)", type(exc).__name__)
+        st.warning(SERVICE_MESSAGES["accounts"])
+
     # Back from sign-in: restore the manuscript kept for this browser, once.
     handover_token = handover.token_from_cookies(st.context.cookies)
     if handover_token and not st.session_state.get("handover_checked"):
@@ -2168,7 +2303,6 @@ def main() -> None:
         document = handover.claim(handover_token)
         if document and not st.session_state.raw_text:
             load_document(*document)
-    sync_account()
 
     if page == "admin":
         render_admin_page(account_store, is_admin(current_email(), ADMIN_EMAILS))
