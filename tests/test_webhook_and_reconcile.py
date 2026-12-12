@@ -877,3 +877,46 @@ def test_apply_checkout_refuses_paid_sessions_of_deleted_accounts(store) -> None
 
     assert outcome.outcome == "deleted_account"
     assert store.query("SELECT COUNT(*) FROM ledger") == [(0,)]
+
+
+def test_a_deleted_accounts_credited_purchase_is_done_for_reconciliation(store, caplog) -> None:
+    """ACC-8: deletion removes the ledger, but the purchase stays credited and delivered."""
+    from scripts.reconcile_payments import run
+
+    store.record_checkout_started("cs_d", EMAIL, PLAN.id, PLAN.words)
+    assert post(store, event("checkout.session.completed", session("cs_d"))).reason == CREDITED
+    store.delete_account(EMAIL, "abc123")
+    sessions = [status_from_session(session("cs_d"))]
+
+    class Gateway:
+        mode = "test"
+
+        def recent_checkouts(self, since):
+            return sessions
+
+    caplog.set_level("INFO")
+    assert reconcile_checkouts(store, sessions, PLANS) == []
+    assert reconcile_checkouts(store, sessions, PLANS, apply=True) == []
+    lines: list[str] = []
+    assert run(store, Gateway(), PLANS, days=7, apply=True, out=lines.append) == 0
+    assert "Nothing to do" in "\n".join(lines)
+    late = post(store, event("checkout.session.completed", session("cs_d")))
+
+    assert (late.status, late.reason) == (200, DUPLICATE)
+    assert "refund" not in caplog.text.lower()
+    assert store.purchase("cs_d").status == "credited"
+    assert store.query("SELECT COUNT(*) FROM ledger") == [(0,)]
+
+
+def test_an_uncredited_purchase_of_a_deleted_account_still_needs_attention(store, caplog) -> None:
+    store.record_checkout_started("cs_u", EMAIL, PLAN.id, PLAN.words)
+    store.delete_account(EMAIL, "abc123")
+    sessions = [status_from_session(session("cs_u"))]
+
+    dry = reconcile_checkouts(store, sessions, PLANS)
+    applied = reconcile_checkouts(store, sessions, PLANS, apply=True)
+
+    assert [(item.action, item.words) for item in dry] == [("deleted_account", 0)]
+    assert [(item.action, item.words) for item in applied] == [("deleted_account", 0)]
+    assert "never credited" in caplog.text and "refund" in caplog.text.lower()
+    assert store.query("SELECT COUNT(*) FROM ledger") == [(0,)]

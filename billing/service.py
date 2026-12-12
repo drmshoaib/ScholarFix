@@ -124,7 +124,14 @@ def apply_checkout(
             LOGGER.error("Paid checkout %s has no account email; not credited", session_id)
             return Settlement(session_id, MISSING_EMAIL)
         if email.startswith(DELETED_PREFIX):
-            LOGGER.error("Paid checkout %s belongs to a deleted account; refund it", session_id)
+            if record is not None and record.status == "credited":
+                # Delivered before the account was deleted; deletion removed the ledger.
+                return Settlement(session_id, DUPLICATE)
+            LOGGER.error(
+                "Paid checkout %s belongs to a deleted account and was never credited; "
+                "refund it",
+                session_id,
+            )
             return Settlement(session_id, DELETED_ACCOUNT)
         if words <= 0:
             LOGGER.error("Paid checkout %s names an unknown plan; not credited", session_id)
@@ -279,7 +286,9 @@ def reconcile_checkouts(
     """Find paid sessions that hold no credit, and expired ones still marked open.
 
     With ``apply=False`` (the default) nothing is written. Sessions without a ``plan_id``
-    in their metadata were not created by this app and are skipped.
+    in their metadata were not created by this app and are skipped. A purchase marked
+    credited is done whatever the ledger holds: deleting an account removes its ledger
+    but leaves the purchase, which was delivered (ACC-8).
     """
     items = []
     for status in sessions:
@@ -288,15 +297,18 @@ def reconcile_checkouts(
         if record is None and not plan_id:
             continue
         if state == PAID:
-            credited = store.is_credited(session_id)
-            if credited and record is not None and record.status == "credited":
+            if record is not None and record.status == "credited":
                 continue
+            credited = store.is_credited(session_id)
+            email = record.email if record else normalise_email(status.email or "")
             if apply:
                 outcome = apply_checkout(store, plans, status, source="reconcile")
                 action, words = outcome.outcome, outcome.words_added
             elif credited:
                 # Credited by older code: only the purchase record needs bringing up to date.
                 action, words = "record", 0
+            elif email.startswith(DELETED_PREFIX):
+                action, words = DELETED_ACCOUNT, 0
             elif store.refunded_before_credit(status.payment_intent):
                 # Stripe still reports a refunded session as paid; applying it adds nothing.
                 action, words = REFUNDED_BEFORE_CREDIT, 0

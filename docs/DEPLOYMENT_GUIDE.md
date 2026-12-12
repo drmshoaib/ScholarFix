@@ -210,7 +210,13 @@ python scripts/reconcile_payments.py --apply      # credit what is missing
 ```
 
 It needs `STRIPE_SECRET_KEY`, `DATABASE_URL` and `APP_ENV`, and prints session ids, never
-email addresses. With `APP_ENV=production` it refuses to run without `DATABASE_URL`. Run it after any webhook outage, and weekly as routine.
+email addresses. With `APP_ENV=production` it refuses to run without `DATABASE_URL`. Run it
+after any webhook outage, and weekly as routine.
+
+A purchase marked credited is done, even when its account has since been deleted and its
+ledger removed, so the script does not list it. A paid session whose account was deleted
+before it was ever credited is listed as `deleted_account` and needs a refund from the Stripe
+dashboard.
 
 Refunds are made in the Stripe dashboard. The `charge.refunded` event records the refund
 against the purchase (`refunded_amount`, `refunded_words` and `refunded_at` in `purchases`)
