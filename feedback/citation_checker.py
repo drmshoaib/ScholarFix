@@ -559,9 +559,129 @@ def _check_author_year(
         )
         return
 
-    entries = [fold(text) for _label, text in reference_entries(references)]
+    parsed = reference_entries(references)
+    entries = [fold(text) for _label, text in parsed]
     unmatched = [pair for pair in cited if not _in_reference_text(references, *pair, entries)]
     _flag_unmatched(report, unmatched, clear, "No reference-list entry found for")
+    # With no citation that is clearly a citation, an unmatched entry says little.
+    if clear and not (report.numeric and reference_list_numbers(references)):
+        _check_uncited_author_year(report, parsed)
+
+
+_ENTRY_YEAR_RE = re.compile(r"(?<![\w])((?:1[6-9]|20)\d{2})([a-z])?(?![\w])")
+_ENTRY_STATUS_RE = re.compile(r"\b(n\.\s?d\.|in press|forthcoming)", re.IGNORECASE)
+_PERSON_START_RE = re.compile(
+    rf"^\s*(?:[{_UPPER}][\w'’\-]+,\s+[{_UPPER}]"  # Smith, J.
+    rf"|(?:[{_UPPER}]\.\s*-?)+\s*(?:{_PARTICLE}\s+)*[{_UPPER}][\w'’\-]{{2,}}"  # J. Smith
+    rf"|(?:{_PARTICLE}\s+)*[{_UPPER}][\w'’\-]+\s+[{_UPPER}]{{1,3}}[\s,.])"  # Smith JK
+)
+_LEADING_INITIALS_RE = re.compile(rf"^(?:[{_UPPER}]\.\s*-?)+\s*")
+
+
+def _entry_label(text: str) -> str:
+    """First-author surname of a reference entry, or its first few words."""
+    text = " ".join(text.split())
+    if not _PERSON_START_RE.match(text):
+        return " ".join(re.split(r"[.(,]", text, maxsplit=1)[0].split()[:6]) or text[:30]
+    match = re.match(rf"(?:{_NAME})(?=\s*,|\s+[{_UPPER}]{{1,3}}[\s,.]|\s*\()", text)
+    if match:
+        return match.group()
+    stripped = _LEADING_INITIALS_RE.sub("", text)
+    match = re.match(_NAME, stripped)
+    if match:
+        return match.group()
+    return " ".join(re.split(r"[.(,]", text, maxsplit=1)[0].split()[:4]) or text[:30]
+
+
+def _surname_forms(surname: str) -> list[str]:
+    forms = [fold(surname)]
+    if " " in surname:
+        forms.append(fold(surname.split()[-1]))
+    return forms
+
+
+def _entry_years(text: str) -> tuple[list[tuple[str, str]], int]:
+    """Years in a reference entry as ``(year, suffix)`` pairs, and the first one's offset."""
+    found = [(m.group(1), m.group(2) or "") for m in _ENTRY_YEAR_RE.finditer(text)]
+    first = _ENTRY_YEAR_RE.search(text)
+    for status in _ENTRY_STATUS_RE.finditer(text):
+        found.append((fold(" ".join(status.group(1).split())), ""))
+    return found, (first.start() if first else len(text))
+
+
+def _year_matches(cited: str, entry_year: str, entry_suffix: str) -> bool:
+    if re.match(r"\d{4}", cited):
+        suffix = cited[4:]
+        same_suffix = not suffix or not entry_suffix or suffix == entry_suffix
+        return cited[:4] == entry_year and same_suffix
+    return fold(" ".join(cited.split())).replace(". ", ".") == entry_year
+
+
+def _check_uncited_author_year(report: CitationReport, entries: list[tuple[str, str]]) -> None:
+    """Report reference entries whose first author and year match no citation.
+
+    An entry counts as cited when a cited surname appears among its authors
+    (before the year, so "Smith, J., & Jones, K. (2020)" and "J. Smith and
+    K. Jones, 2020" are both read) and a cited year agrees, ignoring accents
+    and case. The test is deliberately generous: it prefers to miss an
+    uncited entry than to flag one that is cited.
+    """
+    cited = [(_surname_forms(name), year) for name, year in report.author_year]
+    judged = 0
+    unmatched: list[tuple[str, str, str]] = []  # label, year, confidence
+    for _label, text in entries:
+        text = " ".join(text.split())
+        years, first_year = _entry_years(text)
+        if len(text) < 20 or not years:
+            continue
+        judged += 1
+        region_raw = text[:first_year] if first_year >= 3 else text[:150]
+        region_raw = region_raw[:300]
+        region = fold(region_raw)
+
+        def present(forms: list[str], region: str = region) -> bool:
+            return any(_name_pattern(form).search(region) for form in forms)
+
+        named = [(forms, year) for forms, year in cited if present(forms)]
+        if any(
+            _year_matches(year, entry_year, suffix)
+            for _forms, year in named
+            for entry_year, suffix in years
+        ):
+            continue
+
+        confidence = "high"
+        if (
+            any(suffix for _y, suffix in years)
+            or any(len(year) > 4 and year[:4].isdigit() for _f, year in named)
+            or named
+            or not region_raw.isascii()
+            or re.search(r"\bet\s+al\b", region_raw, flags=re.IGNORECASE)
+        ):
+            confidence = "medium"
+        if not _PERSON_START_RE.match(text):
+            confidence = "low"
+        label = _entry_label(text)
+        shown = next((f"{y}{s}" for y, s in years if y.isdigit()), years[0][0])
+        unmatched.append((label, shown, confidence))
+
+    report.summary.append(f"Reference list: {judged} entries with a year.")
+    if not unmatched:
+        return
+    matched = judged - len(unmatched)
+    if judged >= 5 and matched * 4 < judged:
+        # Few entries match at all: the citations or the list were probably
+        # not read correctly, so nothing here is reliable.
+        unmatched = [(label, year, "low") for label, year, _c in unmatched]
+
+    for confidence in ("high", "medium", "low"):
+        group = sorted({(label, year) for label, year, c in unmatched if c == confidence})
+        if not group:
+            continue
+        lead = "In the reference list but possibly never cited"
+        if confidence != "high":
+            lead += " (matching was uncertain)"
+        report.flag("uncited", f"{lead}: {_format_author_year(group)}.", confidence)
 
 
 def _flag_unmatched(
