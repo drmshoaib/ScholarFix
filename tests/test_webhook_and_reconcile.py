@@ -540,6 +540,7 @@ def test_database_outage_asks_stripe_to_retry() -> None:
     assert result.status == 503
 
 
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
 def test_webhook_polling_and_reconciliation_together_credit_once(store_factory) -> None:
     """Nine sessions at once, three by each route; on PostgreSQL this tests the lock keys."""
     store_factory().record_checkout_started("cs_r", EMAIL, PLAN.id, PLAN.words)
@@ -565,9 +566,9 @@ def test_webhook_polling_and_reconciliation_together_credit_once(store_factory) 
         return sum(item.words for item in items)
 
     def run(route) -> None:
-        local = store_factory()
-        start.wait()
         try:
+            local = store_factory()
+            start.wait(timeout=30)  # a thread that died first breaks the barrier, not hangs it
             results.append(route(local))
         except BaseException as exc:  # noqa: BLE001 - a failed thread fails the test
             errors.append(exc)

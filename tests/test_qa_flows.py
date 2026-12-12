@@ -1,13 +1,16 @@
 """QA: the main flows through the running app, and how it behaves when a service fails.
 
-Streamlit's AppTest runs app.py in-process. Sign-in is the development account, Stripe is
-off, and OpenAI and Crossref are never called.
+Streamlit's AppTest runs app.py in-process. Sign-in is the development account. Stripe is
+off, or replaced by a fake ``stripe`` module for the return from a payment; OpenAI and
+Crossref are never called.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
+import types
 from pathlib import Path
 
 os.environ.setdefault("SCHOLARFIX_DB_PATH", os.path.join(tempfile.mkdtemp(), "ledger.db"))
@@ -77,14 +80,92 @@ def test_new_document_returns_to_the_landing_page(app_test) -> None:
     assert "Find the problems" in html_bodies(at)
 
 
-def test_cancelled_payment_is_reported_and_credits_nothing(app_test, tmp_path: Path) -> None:
+RETURNED = "cs_test_" + "r" * 24  # the Checkout Session the browser returns from
+
+
+def fake_stripe(monkeypatch, payment_status: str, status: str) -> list[str]:
+    """Put a fake ``stripe`` module in place, with one Checkout Session; returns the ids read.
+
+    The app's own StripeGateway imports it, so the return goes through the real gateway,
+    settlement and ledger code. Nothing reaches Stripe.
+    """
+    retrieved: list[str] = []
+    session = {
+        "id": RETURNED,
+        "object": "checkout.session",
+        "payment_status": payment_status,
+        "status": status,
+        "client_reference_id": app.DEV_EMAIL,
+        "metadata": {"plan_id": "pack_small"},
+        "amount_total": 900,
+        "currency": "gbp",
+        "payment_intent": "pi_returned",
+    }
+
+    def retrieve(session_id, **_kwargs):
+        retrieved.append(session_id)
+        if session_id != RETURNED:
+            raise RuntimeError("No such checkout.session")
+        return session
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("not used in this test")
+
+    module = types.ModuleType("stripe")
+    module.checkout = types.SimpleNamespace(
+        Session=types.SimpleNamespace(retrieve=retrieve, create=refuse, list=refuse)
+    )
+    module.Price = types.SimpleNamespace(retrieve=refuse)
+    monkeypatch.setitem(sys.modules, "stripe", module)
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "sk_test_" + "k" * 24)
+    return retrieved
+
+
+def returning(app_test, outcome: str):
     at = app_test()
-    at.query_params["checkout"] = "cancelled"
-    at.run()
+    at.query_params["checkout"] = outcome
+    at.query_params["session_id"] = RETURNED
+    return at.run()
+
+
+def test_returning_from_a_paid_checkout_credits_the_words_once(
+    app_test, tmp_path: Path, monkeypatch
+) -> None:
+    """ACC-9: ?checkout=success goes through sync_account, the gateway and the ledger."""
+    store = AccountStore(tmp_path / "ledger.db")
+    store.record_checkout_started(RETURNED, app.DEV_EMAIL, "pack_small", 10_000)
+    retrieved = fake_stripe(monkeypatch, "paid", "complete")
+
+    at = returning(app_test, "success")
+
+    assert not at.exception
+    assert retrieved == [RETURNED]
+    assert store.balance(app.DEV_EMAIL) == config.FREE_TRIAL_WORDS + 10_000
+    assert store.purchase(RETURNED).status == "credited"
+    assert store.pending_checkouts(app.DEV_EMAIL) == []
+
+    replay = returning(app_test, "success")  # the same return link opened again
+
+    assert not replay.exception
+    assert retrieved == [RETURNED]  # settled, so not read again
+    assert store.balance(app.DEV_EMAIL) == config.FREE_TRIAL_WORDS + 10_000
+
+
+def test_cancelled_payment_is_reported_and_credits_nothing(
+    app_test, tmp_path: Path, monkeypatch
+) -> None:
+    """With payments on, the unfinished checkout is read from Stripe and left pending."""
+    store = AccountStore(tmp_path / "ledger.db")
+    store.record_checkout_started(RETURNED, app.DEV_EMAIL, "pack_small", 10_000)
+    retrieved = fake_stripe(monkeypatch, "unpaid", "open")
+
+    at = returning(app_test, "cancelled")
 
     assert not at.exception
     assert any("cancelled" in element.value for element in at.info)
-    assert AccountStore(tmp_path / "ledger.db").balance(app.DEV_EMAIL) == config.FREE_TRIAL_WORDS
+    assert retrieved == [RETURNED]
+    assert store.balance(app.DEV_EMAIL) == config.FREE_TRIAL_WORDS
+    assert store.pending_checkouts(app.DEV_EMAIL) == [RETURNED]
 
 
 def test_rewrite_with_openai_unavailable_charges_nothing(tmp_path: Path, monkeypatch) -> None:

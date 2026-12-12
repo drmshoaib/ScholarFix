@@ -59,12 +59,14 @@ class FakeGateway:
     def __init__(self, states: dict[str, CheckoutStatus] | None = None) -> None:
         self.states = states or {}
         self.created: list[tuple[str, str, str, str]] = []
+        self.lookups: list[str] = []
 
     def create_checkout(self, plan, email, success_url, cancel_url):
         self.created.append((plan.id, email, success_url, cancel_url))
         return CheckoutLink(session_id="cs_new", url="https://checkout.example/cs_new")
 
     def checkout_status(self, session_id):
+        self.lookups.append(session_id)
         if session_id not in self.states:
             raise BillingError("no such session")
         return self.states[session_id]
@@ -226,8 +228,8 @@ def _run_together(*actions: Callable[[], object]) -> list[BaseException]:
     errors: list[BaseException] = []
 
     def run(action: Callable[[], object]) -> None:
-        start.wait()
         try:
+            start.wait(timeout=30)
             action()
         except BaseException as exc:  # noqa: BLE001 - reported by the test
             errors.append(exc)
@@ -367,6 +369,7 @@ def test_settle_credits_paid_checkout_once(store: AccountStore) -> None:
     assert settle_checkouts(store, gateway, PLANS, email="ada@example.com") == 10_000
     assert settle_checkouts(store, gateway, PLANS, email="ada@example.com") == 0
     assert settle_checkouts(store, gateway, PLANS, session_id="cs_1") == 0
+    assert gateway.lookups == ["cs_1"]  # settled, so not read again
     assert store.balance("ada@example.com") == 10_000
     assert store.pending_checkouts("ada@example.com") == []
     assert store.history("ada@example.com")[0].reason == "Purchase: 10,000 words"
@@ -384,6 +387,7 @@ def test_settle_leaves_open_and_drops_expired(store: AccountStore) -> None:
     )
 
     assert settle_checkouts(store, gateway, PLANS, email="ada@example.com") == 0
+    assert sorted(gateway.lookups) == ["cs_old", "cs_open", "cs_unreadable"]
     assert store.pending_checkouts("ada@example.com") == ["cs_open", "cs_unreadable"]
     assert store.balance("ada@example.com") == 0
 
@@ -397,17 +401,26 @@ def test_settle_credits_the_buyer_not_the_visitor(store: AccountStore) -> None:
     # Ada's return link opened by Mallory: not Mallory's checkout, so not looked up (SEC-15).
     assert settle_checkouts(store, gateway, PLANS, email="mallory@example.com",
                             session_id=session_id) == 0
+    assert gateway.lookups == []
     assert store.balance("mallory@example.com") == 0
     assert settle_checkouts(store, gateway, PLANS, email="ada@example.com") == 10_000
+    assert gateway.lookups == [session_id]
     assert store.balance("ada@example.com") == 10_000
     assert store.balance("mallory@example.com") == 0
 
 
 def test_settle_ignores_unknown_plan(store: AccountStore) -> None:
-    gateway = FakeGateway({"cs_2": CheckoutStatus("cs_2", PAID, "ada@example.com", "retired")})
+    """The paid session is read from Stripe, and its unknown plan credits nothing."""
+    session_id = "cs_test_" + "2" * 24
+    store.add_pending_checkout(session_id, "ada@example.com", "retired")
+    paid = CheckoutStatus(session_id, PAID, "ada@example.com", "retired")
+    gateway = FakeGateway({session_id: paid})
 
-    assert settle_checkouts(store, gateway, PLANS, session_id="cs_2") == 0
+    assert settle_checkouts(store, gateway, PLANS, email="ada@example.com",
+                            session_id=session_id) == 0
+    assert gateway.lookups == [session_id]
     assert store.balance("ada@example.com") == 0
+    assert store.is_credited(session_id) is False
 
 
 class FakeStripe:

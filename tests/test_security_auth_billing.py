@@ -154,6 +154,7 @@ def test_overlapping_rewrites_cannot_exceed_the_balance(rewrite_harness, monkeyp
     store = rewrite_harness
     rewritten = []
     started = []
+    warnings: list[str] = []
 
     def fake_rewrite(passages, **_kwargs):
         if not started:
@@ -163,10 +164,16 @@ def test_overlapping_rewrites_cannot_exceed_the_balance(rewrite_harness, monkeyp
         return [checked(text) for text, _ in passages]
 
     monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
+    monkeypatch.setattr(app.st, "warning", lambda body, *_a, **_k: warnings.append(str(body)))
     app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
 
     charged = 1_000 - store.balance(BUYER)
-    assert sum(rewritten) == charged
+    assert rewritten == [600]  # the first tab only; both refused would give []
+    assert charged == sum(rewritten) == 600
+    assert warnings == [
+        "This part is about 600 words and you have 400 left. "
+        "Choose a shorter part, or add words from the menu at the top right."
+    ]
 
 
 def test_failed_passages_are_not_charged(rewrite_harness, monkeypatch) -> None:
@@ -340,20 +347,36 @@ class FakeGateway:
 
 
 def test_replayed_return_links_credit_the_buyer_once(tmp_path: Path) -> None:
+    """Each replay reaches the gateway with a pending checkout of its own, so a pass does
+    not just mean that the pending list was empty."""
     store = AccountStore(tmp_path / "ledger.db")
-    store.add_pending_checkout("cs_test_paid", BUYER, PLAN.id)
-    gateway = FakeGateway({"cs_test_paid": CheckoutStatus("cs_test_paid", PAID, BUYER, PLAN.id)})
+    thief = "thief@example.com"
+    paid, other, theirs = ("cs_test_" + letter * 24 for letter in "pot")
+    store.add_pending_checkout(paid, BUYER, PLAN.id)
+    store.add_pending_checkout(other, BUYER, PLAN.id)
+    store.add_pending_checkout(theirs, thief, PLAN.id)
+    gateway = FakeGateway({
+        paid: CheckoutStatus(paid, PAID, BUYER, PLAN.id),
+        other: CheckoutStatus(other, OPEN, BUYER, PLAN.id),
+        theirs: CheckoutStatus(theirs, OPEN, thief, PLAN.id),
+    })
 
     credited = [
-        settle_checkouts(store, gateway, PLANS, email=BUYER, session_id="cs_test_paid"),
-        settle_checkouts(store, gateway, PLANS, email=None, session_id="cs_test_paid"),
-        settle_checkouts(store, gateway, PLANS, email="thief@example.com",
-                         session_id="cs_test_paid"),
+        settle_checkouts(store, gateway, PLANS, email=BUYER, session_id=paid),
+        settle_checkouts(store, gateway, PLANS, email=None, session_id=paid),
+        settle_checkouts(store, gateway, PLANS, email=thief, session_id=paid),
+        settle_checkouts(store, gateway, PLANS, email=BUYER, session_id=paid),
     ]
 
-    assert credited == [10_000, 0, 0]
+    assert credited == [10_000, 0, 0, 0]
+    assert gateway.looked_up == [
+        paid, other,  # the return: the session it names first, then the buyer's other one
+        # signed out: nothing is read
+        theirs,  # another account: only its own checkout, never the buyer's
+        other,  # the buyer's replay: the paid session is settled and not read again
+    ]
     assert store.balance(BUYER) == 10_000
-    assert store.balance("thief@example.com") == 0
+    assert store.balance(thief) == 0
 
 
 def test_checkout_return_addresses_come_from_configuration(tmp_path: Path) -> None:
