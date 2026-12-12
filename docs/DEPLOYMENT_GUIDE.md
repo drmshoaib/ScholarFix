@@ -219,9 +219,17 @@ pack's words in proportion to the amount for a partial one, rounded down. Words 
 are not taken back, so the balance never goes below zero, and the ledger shows "Refund: N
 unused words removed". The event carries the total refunded so far, so a repeated, late or
 second partial refund removes only what is new. The purchase is matched by its PaymentIntent,
-which the app records when it credits the payment. A refund that matches no credited purchase
-(for example one credited by a release older than migration 4) is answered with 200 and
-logged as "matches no credited purchase"; adjust that ledger by hand. Disputes
+which the app records when it credits the payment.
+
+A refund can arrive before the payment is credited, for example when the owner refunds a
+customer whose webhook never arrived. Stripe still reports that Checkout Session as paid, so
+the refund is kept in `refunds_before_credit` under its PaymentIntent (answered with 200,
+"unknown payment"). If the payment is credited later, by a late webhook, the buyer's return or
+reconciliation, the refund is applied in the same transaction: the ledger shows the purchase
+and "Refund: N unused words removed" together, and a full refund adds no words. Reconciliation
+reports such a session as "refunded before credit". A refund of a payment credited by a
+release older than migration 4, whose purchase has no PaymentIntent, is kept but never
+matched; adjust that ledger by hand. Disputes
 (`charge.dispute.created`) are not handled: watch for them in the dashboard and adjust the
 ledger by hand if the dispute is lost.
 

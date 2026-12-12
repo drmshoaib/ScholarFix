@@ -16,7 +16,7 @@
   DATABASE_URL='postgresql://...' python scripts/init_db.py --check
   DATABASE_URL='postgresql://...' python scripts/init_db.py
   ```
-  Verify: the second command prints "Applied migrations 1 to 4. Schema is at version 4." and a re-run prints "Nothing to do. Schema is at version 4."
+  Verify: the second command prints "Applied migrations 1 to 5. Schema is at version 5." and a re-run prints "Nothing to do. Schema is at version 5."
 - [ ] Create a second, throwaway database (a Neon branch will do) for the staging deployment in section 6, and for the PostgreSQL tests in section 11.
 - [ ] Note the provider, region and backup window for the privacy notice, and take a first backup (`docs/DEPLOYMENT_GUIDE.md`, section 8).
 
@@ -62,6 +62,8 @@ Use a staging deployment of the app and webhook with `APP_ENV=development`, a `s
 - [ ] Repeat the purchase and close the tab before returning: the webhook should credit it. Resend the event from the dashboard: no second credit.
 - [ ] Refund the test payment in full from the dashboard.
   Verify: the endpoint shows `charge.refunded` delivered with 200, and the account history shows "Refund: N unused words removed".
+- [ ] Refund before credit: disable the webhook endpoint, buy a pack and close the tab before returning, refund the payment in the dashboard, then enable the endpoint again and run `python scripts/reconcile_payments.py --apply`.
+  Verify: it reports the session as "refunded before credit", and the balance does not rise (the history shows the purchase and its refund together). Resending `checkout.session.completed` from the dashboard adds nothing.
 - [ ] Cancel a checkout partway. Verify: "You have not been charged" and no words added.
 - [ ] Then live mode: repeat the product, key, endpoint and signing-secret steps in live mode, set `APP_ENV=production` on the app and the webhook host, and replace all five values together (`STRIPE_SECRET_KEY`, both Price IDs, `STRIPE_WEBHOOK_SECRET`). Make one real purchase of the smallest pack, then refund it.
 - [ ] Decide the refund policy and, for UK and EU consumers, how the checkout obtains the buyer's express consent to immediate supply (the 14-day right to cancel). The checkout does not collect it today. Take advice before the first sale.
@@ -98,7 +100,7 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 
 ## 11. Tests against real PostgreSQL
 
-- [ ] Install the requirements (`pip install -r requirements.txt pytest httpx`), then run the 25 skipped tests against the throwaway database from section 2. The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`), so never point them at production:
+- [ ] Install the requirements (`pip install -r requirements.txt pytest httpx`), then run the 25 skipped tests against the throwaway database from section 2. The tests empty these tables (`ledger`, `pending_checkouts`, `accounts`, `purchases`, `usage`, `events`, `finding_feedback`, `trial_grants`, `refunds_before_credit`), so never point them at production:
   ```
   TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require' SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs tests/test_accounts_and_billing.py
   ```

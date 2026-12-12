@@ -59,7 +59,7 @@ def store_factory(request, tmp_path: Path) -> Callable[[], AccountStore]:
     with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as connection:
         connection.execute(
             "TRUNCATE ledger, pending_checkouts, accounts, purchases, usage, events, "
-            "finding_feedback, trial_grants"
+            "finding_feedback, trial_grants, refunds_before_credit"
         )
     return lambda: open_store(TEST_DATABASE_URL, tmp_path / "unused.db")
 
@@ -529,6 +529,32 @@ def test_refund_removes_unspent_words_once_on_each_backend(store: AccountStore) 
     assert store.balance("ada@example.com") == 0
     assert store.purchase("cs_r").refunded_amount == 900
     assert store.record_refund("pi_other", "ch_x", 900, 900, True) is None
+
+
+def test_a_refund_before_the_credit_is_applied_with_it_on_each_backend(
+    store: AccountStore,
+) -> None:
+    """ACC-4: a refund that matches no credited purchase is kept and applied with the credit."""
+    assert store.record_refund("pi_e", "ch_e", 900, 300, False) is None
+    assert store.record_refund("pi_e", "ch_e", 900, 900, True) is None
+    assert store.record_refund("pi_e", "ch_e", 900, 300, False) is None  # late, smaller
+    assert store.refunded_before_credit("pi_e") and not store.refunded_before_credit("pi_x")
+    assert store.balance("ada@example.com") == 0
+
+    assert store.credit_purchase("cs_e", "ada@example.com", PLAN.id, PLAN.words, "P", 900,
+                                 "gbp", payment_intent="pi_e") is True
+    assert not store.credit_purchase("cs_e", "ada@example.com", PLAN.id, PLAN.words, "P",
+                                     payment_intent="pi_e")
+
+    assert store.balance("ada@example.com") == 0
+    assert [entry.delta for entry in store.history("ada@example.com")] == [-PLAN.words, PLAN.words]
+    record = store.purchase("cs_e")
+    assert (record.status, record.refunded_amount, record.refunded_words) == (
+        "credited", 900, PLAN.words
+    )
+    assert not store.refunded_before_credit("pi_e")  # applied
+    again = store.record_refund("pi_e", "ch_e", 900, 900, True)
+    assert (again.words_removed, again.new) == (0, False)
 
 
 def test_delete_account_on_each_backend(store: AccountStore) -> None:

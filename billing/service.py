@@ -44,6 +44,9 @@ UNKNOWN_PLAN = "unknown_plan"
 MISSING_EMAIL = "missing_email"
 DELETED_ACCOUNT = "deleted_account"
 NOT_OURS = "not_ours"
+# Paid, but refunded before any credit reached the ledger: the credit and the refund were
+# applied together, so no words were added (ACC-4).
+REFUNDED_BEFORE_CREDIT = "refunded before credit"
 # Outcomes that need someone to look at the payment.
 NEEDS_ATTENTION = frozenset({UNKNOWN_PLAN, MISSING_EMAIL, DELETED_ACCOUNT})
 
@@ -139,6 +142,15 @@ def apply_checkout(
         )
         if not added:
             return Settlement(session_id, DUPLICATE)
+        # A refund that arrived first has been applied with the credit; count what is left.
+        credited = store.purchase(session_id)
+        kept = max(words - int((credited.refunded_words if credited else 0) or 0), 0)
+        if not kept:
+            LOGGER.warning(
+                "Paid checkout %s was refunded before it was credited; no words added",
+                session_id,
+            )
+            return Settlement(session_id, REFUNDED_BEFORE_CREDIT)
         analytics.track(
             "purchase_confirmed",
             email,
@@ -148,7 +160,7 @@ def apply_checkout(
             currency=status.currency,
             source=source,
         )
-        return Settlement(session_id, CREDITED, words)
+        return Settlement(session_id, CREDITED, kept)
 
     if status.state == EXPIRED:
         store.set_purchase_status(session_id, "expired", **details)
@@ -191,8 +203,11 @@ def apply_refund(store: AccountStore, charge) -> RefundOutcome:
         payment_intent, charge_id, amount, amount_refunded, _field(charge, "refunded") is True
     )
     if record is None:
-        LOGGER.error(
-            "Refund of charge %s matches no credited purchase; adjust the ledger by hand",
+        # Kept by the store: if this payment is credited later, the refund is applied with
+        # the credit (ACC-4). A refund of another product's payment is kept and never used.
+        LOGGER.warning(
+            "Refund of charge %s matches no credited purchase yet; it is kept, and a later "
+            "credit of the payment will be cancelled by it",
             charge_id,
         )
         return RefundOutcome(UNKNOWN_PAYMENT)
@@ -282,6 +297,9 @@ def reconcile_checkouts(
             elif credited:
                 # Credited by older code: only the purchase record needs bringing up to date.
                 action, words = "record", 0
+            elif store.refunded_before_credit(status.payment_intent):
+                # Stripe still reports a refunded session as paid; applying it adds nothing.
+                action, words = REFUNDED_BEFORE_CREDIT, 0
             else:
                 plan = plans.get(record.plan_id if record else plan_id)
                 action = "credit"

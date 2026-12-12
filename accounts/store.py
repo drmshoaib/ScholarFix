@@ -122,6 +122,21 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _payment_lock(payment_intent: str) -> str:
+    """The lock key that serialises a credit and an early refund of one payment."""
+    return f"payment:{payment_intent}"
+
+
+def _refunded_words(words: int, amount: int, amount_refunded: int, fully_refunded: bool) -> int:
+    """Words of a pack covered by refunds totalling ``amount_refunded`` of ``amount``.
+
+    All of them for a full refund, otherwise in proportion to the amount, rounded down.
+    """
+    if fully_refunded or amount <= 0 or amount_refunded >= amount:
+        return words
+    return words * max(amount_refunded, 0) // amount
+
+
 class _SqliteDialect:
     """SQLite: a local file, with writes serialised by a lock on the whole database."""
 
@@ -149,6 +164,10 @@ class _SqliteDialect:
         # BEGIN IMMEDIATE takes the write lock at once, so a second charge waits until the
         # first has committed and then reads the reduced balance.
         connection.execute("BEGIN IMMEDIATE")
+
+    def lock(self, connection: sqlite3.Connection, key: str) -> None:
+        # The transaction already holds the database's only write lock.
+        return None
 
     def begin_migration(self, connection: sqlite3.Connection) -> None:
         connection.execute("BEGIN IMMEDIATE")
@@ -192,6 +211,10 @@ class _PostgresDialect:
         # emails only makes them queue. Under READ COMMITTED the balance query that follows
         # sees the previous charge. Transaction-scoped locks also work behind PgBouncer.
         connection.execute("BEGIN")
+        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
+
+    def lock(self, connection: Any, key: str) -> None:
+        # A second transaction-scoped lock, taken after the account's (see credit_purchase).
         connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
     def begin_migration(self, connection: Any) -> None:
@@ -576,10 +599,15 @@ class AccountStore:
     ) -> bool:
         """Credit a paid checkout once and mark its purchase credited, in one transaction.
 
-        Returns whether words were added. The ledger's UNIQUE ref ``stripe:<session id>``
+        Returns whether the credit is new. The ledger's UNIQUE ref ``stripe:<session id>``
         makes a second credit impossible, whichever path (return, webhook, reconciliation,
         older code) got there first. ``payment_intent`` is kept so that a refund of the
         payment can be matched to the purchase.
+
+        A refund of ``payment_intent`` that arrived before this credit (see ``record_refund``)
+        is applied in the same transaction: the words it covers are removed at once and the
+        purchase records the refund. A payment refunded first is therefore never left
+        credited, whichever path credits it later (ACC-4).
         """
         if words <= 0:
             raise ValueError("A credit must be a positive number of words.")
@@ -587,6 +615,17 @@ class AccountStore:
         currency = currency.lower() if currency else None
         now = _now()
         with self._transaction(email) as connection:
+            early = None
+            if payment_intent:
+                # Taken after the account's lock. record_refund takes only this one, so the
+                # two never wait on each other, and whichever commits first is seen.
+                self._dialect.lock(connection, _payment_lock(payment_intent))
+                early = self._execute(
+                    connection,
+                    "SELECT charge_id, amount, amount_refunded, fully_refunded "
+                    "FROM refunds_before_credit WHERE payment_intent = ? AND applied_at IS NULL",
+                    (payment_intent,),
+                ).fetchone()
             cursor = self._execute(
                 connection,
                 "INSERT INTO ledger (email, delta, reason, ref, created_at) "
@@ -608,10 +647,118 @@ class AccountStore:
                 (session_id, email, plan_id, words, amount_total, currency, payment_intent,
                  now, now, now),
             )
+            if added and early is not None:
+                charge_id, amount, amount_refunded = early[0], int(early[1]), int(early[2])
+                target = _refunded_words(words, amount, amount_refunded, bool(early[3]))
+                self._remove_refunded_words(
+                    connection, email, target, f"refund:{charge_id}:{amount_refunded}", now
+                )
+                self._execute(
+                    connection,
+                    "UPDATE purchases SET refunded_amount = ?, refunded_words = ?, "
+                    "refunded_at = ?, updated_at = ? WHERE stripe_session_id = ?",
+                    (amount_refunded, target, now, now, session_id),
+                )
+                self._execute(
+                    connection,
+                    "UPDATE refunds_before_credit SET stripe_session_id = ?, applied_at = ?, "
+                    "updated_at = ? WHERE payment_intent = ?",
+                    (session_id, now, now, payment_intent),
+                )
             self._execute(
                 connection, "DELETE FROM pending_checkouts WHERE session_id = ?", (session_id,)
             )
         return added
+
+    def refunded_before_credit(self, payment_intent: str) -> bool:
+        """Whether a refund of this payment arrived before any credit and awaits it."""
+        if not payment_intent:
+            return False
+        with self._connection() as connection:
+            row = self._execute(
+                connection,
+                "SELECT 1 FROM refunds_before_credit "
+                "WHERE payment_intent = ? AND applied_at IS NULL",
+                (payment_intent,),
+            ).fetchone()
+        return row is not None
+
+    def _remove_refunded_words(
+        self, connection: Any, email: str, words: int, ref: str, now: str
+    ) -> int:
+        """Remove up to ``words`` unspent words for a refund; returns how many were removed.
+
+        Words already spent are not taken back, so the balance never goes below zero. A
+        deleted account has no ledger left, so nothing is removed.
+        """
+        if words <= 0 or email.startswith(DELETED_PREFIX):
+            return 0
+        balance = int(
+            self._execute(
+                connection,
+                "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
+                (email,),
+            ).fetchone()[0]
+        )
+        removed = min(words, max(balance, 0))
+        if removed > 0:
+            self._execute(
+                connection,
+                "INSERT INTO ledger (email, delta, reason, ref, created_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (email, -removed, f"Refund: {removed:,} unused words removed", ref, now),
+            )
+        return removed
+
+    def _hold_refund_before_credit(
+        self,
+        payment_intent: str,
+        charge_id: str,
+        amount: int,
+        amount_refunded: int,
+        fully_refunded: bool,
+    ) -> tuple[str, str] | None:
+        """Keep a refund that matches no credited purchase, for the credit to apply.
+
+        Runs under the payment's lock, which ``credit_purchase`` also takes, so a credit and
+        a refund that arrive together cannot both miss each other. Returns the purchase's
+        ``(session id, email)`` if a credit was committed meanwhile, else ``None``. A repeated
+        or smaller (older) notice changes nothing.
+        """
+        now = _now()
+        with self._transaction(_payment_lock(payment_intent)) as connection:
+            row = self._execute(
+                connection,
+                "SELECT stripe_session_id, email FROM purchases "
+                "WHERE payment_intent = ? AND status = 'credited'",
+                (payment_intent,),
+            ).fetchone()
+            if row is not None:
+                return row[0], row[1]
+            held = self._execute(
+                connection,
+                "SELECT amount_refunded, fully_refunded FROM refunds_before_credit "
+                "WHERE payment_intent = ?",
+                (payment_intent,),
+            ).fetchone()
+            values = (charge_id, max(amount, 0), max(amount_refunded, 0), int(fully_refunded))
+            if held is None:
+                self._execute(
+                    connection,
+                    "INSERT INTO refunds_before_credit (charge_id, amount, amount_refunded, "
+                    "fully_refunded, payment_intent, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (*values, payment_intent, now, now),
+                )
+            elif amount_refunded > int(held[0]) or (fully_refunded and not held[1]):
+                self._execute(
+                    connection,
+                    "UPDATE refunds_before_credit SET charge_id = ?, amount = ?, "
+                    "amount_refunded = ?, fully_refunded = ?, updated_at = ? "
+                    "WHERE payment_intent = ? AND applied_at IS NULL",
+                    (*values, now, payment_intent),
+                )
+        return None
 
     def set_purchase_status(
         self,
@@ -685,7 +832,10 @@ class AccountStore:
         the amount refunded (all of them for a full refund), and only the increase since the
         last recorded refund is removed. Words already spent are not taken back, so the
         balance never goes below zero. A repeated or out-of-order notice removes nothing.
-        Returns ``None`` if no credited purchase has this payment.
+
+        Returns ``None`` if no credited purchase has this payment. The refund is then kept in
+        ``refunds_before_credit``, and ``credit_purchase`` applies it if the payment is
+        credited later (ACC-4).
         """
         with self._connection() as connection:
             row = self._execute(
@@ -695,7 +845,11 @@ class AccountStore:
                 (payment_intent,),
             ).fetchone()
         if row is None:
-            return None
+            row = self._hold_refund_before_credit(
+                payment_intent, charge_id, amount, amount_refunded, fully_refunded
+            )
+            if row is None:
+                return None
         session_id, email = row[0], row[1]
         now = _now()
         with self._transaction(email) as connection:
@@ -706,31 +860,13 @@ class AccountStore:
                 (session_id,),
             ).fetchone()
             words, covered = int(words), int(covered)
-            if fully_refunded or amount <= 0 or amount_refunded >= amount:
-                target = words
-            else:
-                target = words * max(amount_refunded, 0) // amount
+            target = _refunded_words(words, amount, amount_refunded, fully_refunded)
             if target <= covered:
                 return RefundRecord(session_id, 0, covered, new=False)
 
-            removed = 0
-            if not email.startswith(DELETED_PREFIX):
-                balance = int(
-                    self._execute(
-                        connection,
-                        "SELECT COALESCE(SUM(delta), 0) FROM ledger WHERE email = ?",
-                        (email,),
-                    ).fetchone()[0]
-                )
-                removed = min(target - covered, max(balance, 0))
-            if removed > 0:
-                self._execute(
-                    connection,
-                    "INSERT INTO ledger (email, delta, reason, ref, created_at) "
-                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                    (email, -removed, f"Refund: {removed:,} unused words removed",
-                     f"refund:{charge_id}:{amount_refunded}", now),
-                )
+            removed = self._remove_refunded_words(
+                connection, email, target - covered, f"refund:{charge_id}:{amount_refunded}", now
+            )
             self._execute(
                 connection,
                 "UPDATE purchases SET refunded_amount = ?, refunded_words = ?, "

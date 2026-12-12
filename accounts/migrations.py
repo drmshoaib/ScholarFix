@@ -192,11 +192,39 @@ _REFUNDS = Migration(
     ),
 )
 
+_REFUNDS_BEFORE_CREDIT = Migration(
+    version=5,
+    name="refunds that arrive before the credit",
+    statements=(
+        # A refund whose payment matches no credited purchase yet, keyed by its PaymentIntent.
+        # A Checkout Session stays "paid" after a refund, so without this record a late
+        # webhook, the buyer's return or reconciliation would credit the refunded payment.
+        # The credit applies it in the same transaction and fills in applied_at (ACC-4).
+        # amount_refunded is the charge's total refunded so far, in the smallest currency
+        # unit. No email address is kept.
+        """
+        CREATE TABLE IF NOT EXISTS refunds_before_credit (
+            payment_intent TEXT PRIMARY KEY
+                CHECK (length(payment_intent) BETWEEN 1 AND 255),
+            charge_id TEXT NOT NULL CHECK (length(charge_id) BETWEEN 1 AND 255),
+            amount {bigint} NOT NULL CHECK (amount >= 0),
+            amount_refunded {bigint} NOT NULL CHECK (amount_refunded >= 0),
+            fully_refunded INTEGER NOT NULL CHECK (fully_refunded IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            stripe_session_id TEXT,
+            applied_at TEXT
+        )
+        """,
+    ),
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     _INITIAL,
     _ACCOUNTS_PURCHASES_USAGE_ANALYTICS,
     _TRIAL_GRANTS,
     _REFUNDS,
+    _REFUNDS_BEFORE_CREDIT,
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

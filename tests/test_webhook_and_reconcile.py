@@ -357,6 +357,101 @@ def test_a_refund_of_an_unknown_payment_is_acknowledged_and_changes_nothing(stor
     assert store.balance(EMAIL) == 10_000
 
 
+# --- refunds that arrive before the credit (ACC-4) ---------------------------------------
+
+REFUNDED_BEFORE_CREDIT = "refunded before credit"
+
+
+class PaidGateway:
+    """Stripe as it reports a refunded Checkout Session: still "paid"."""
+
+    def __init__(self) -> None:
+        self.lookups: list[str] = []
+
+    def checkout_status(self, session_id):
+        self.lookups.append(session_id)
+        return status_from_session(session(session_id))
+
+
+def refund_first(store, amount_refunded: int = 900) -> None:
+    """A checkout whose payment is refunded before any credit reaches the ledger."""
+    store.record_checkout_started("cs_1", EMAIL, PLAN.id, PLAN.words)
+    result = post(store, event("charge.refunded", charge(amount_refunded=amount_refunded)))
+    assert (result.status, result.reason) == (200, "unknown payment")
+    assert store.balance(EMAIL) == 0
+
+
+def test_a_late_webhook_does_not_credit_a_payment_refunded_first(store) -> None:
+    refund_first(store)
+
+    late = post(store, event("checkout.session.completed", session()))
+    retried = post(store, event("checkout.session.completed", session()))
+
+    assert (late.status, late.reason) == (200, REFUNDED_BEFORE_CREDIT)
+    assert (retried.status, retried.reason) == (200, DUPLICATE)
+    assert store.balance(EMAIL) == 0
+    assert [(entry.delta, entry.reason) for entry in store.history(EMAIL)] == [
+        (-10_000, "Refund: 10,000 unused words removed"),
+        (10_000, "Purchase: 10,000 words"),
+    ]
+    record = store.purchase("cs_1")
+    assert (record.status, record.refunded_amount, record.refunded_words) == (
+        "credited", 900, 10_000
+    )
+    assert store.pending_checkouts(EMAIL) == []
+
+
+def test_reconciliation_does_not_credit_a_payment_refunded_first(store) -> None:
+    refund_first(store)
+    sessions = [status_from_session(session())]  # Stripe still says "paid"
+
+    dry = reconcile_checkouts(store, sessions, PLANS)
+    applied = reconcile_checkouts(store, sessions, PLANS, apply=True)
+    again = reconcile_checkouts(store, sessions, PLANS, apply=True)
+
+    assert [(item.action, item.words) for item in dry] == [(REFUNDED_BEFORE_CREDIT, 0)]
+    assert [(item.action, item.words) for item in applied] == [(REFUNDED_BEFORE_CREDIT, 0)]
+    assert again == []
+    assert store.balance(EMAIL) == 0
+
+
+def test_the_return_link_does_not_credit_a_payment_refunded_first(store) -> None:
+    refund_first(store)
+    gateway = PaidGateway()
+
+    assert settle_checkouts(store, gateway, PLANS, email=EMAIL, session_id="cs_1") == 0
+    assert gateway.lookups == ["cs_1"]
+    assert store.balance(EMAIL) == 0
+    assert store.pending_checkouts(EMAIL) == []
+    assert settle_checkouts(store, gateway, PLANS, email=EMAIL) == 0
+    assert gateway.lookups == ["cs_1"]  # settled: not looked up again
+
+
+def test_a_partial_refund_before_the_credit_credits_the_rest(store) -> None:
+    refund_first(store, amount_refunded=300)
+
+    credited = post(store, event("checkout.session.completed", session()))
+    assert credited.reason == CREDITED
+    assert store.balance(EMAIL) == 10_000 - 3_333
+    rest = post(store, event("charge.refunded", charge(amount_refunded=900)))
+
+    assert rest.reason == "refunded"
+    assert store.balance(EMAIL) == 0
+    assert store.purchase("cs_1").refunded_words == 10_000
+
+
+def test_repeated_early_refunds_keep_the_largest_amount(store) -> None:
+    refund_first(store, amount_refunded=300)
+    post(store, event("charge.refunded", charge(amount_refunded=900)))
+    post(store, event("charge.refunded", charge(amount_refunded=300)))  # late and smaller
+
+    assert post(store, event("checkout.session.completed", session())).reason == (
+        REFUNDED_BEFORE_CREDIT
+    )
+    assert store.balance(EMAIL) == 0
+    assert store.purchase("cs_1").refunded_amount == 900
+
+
 def test_a_refund_in_the_other_mode_is_ignored(store) -> None:
     credited_purchase(store)
 
