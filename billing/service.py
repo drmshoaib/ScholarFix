@@ -14,6 +14,7 @@ which is UNIQUE, and is written in the same transaction that marks the purchase 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -38,6 +39,15 @@ DELETED_ACCOUNT = "deleted_account"
 NOT_OURS = "not_ours"
 # Outcomes that need someone to look at the payment.
 NEEDS_ATTENTION = frozenset({UNKNOWN_PLAN, MISSING_EMAIL, DELETED_ACCOUNT})
+
+# A Checkout Session id in the form Stripe issues. Anything else from a return link is
+# ignored before it can reach Stripe or the log (SEC-15).
+_SESSION_ID_RE = re.compile(r"cs_(?:test|live)_[A-Za-z0-9]{10,200}")
+
+
+def valid_session_id(value: object) -> bool:
+    """Whether ``value`` has the form of a Stripe Checkout Session id."""
+    return isinstance(value, str) and _SESSION_ID_RE.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)
@@ -151,14 +161,18 @@ def settle_checkouts(
 ) -> int:
     """Credit any paid checkouts and return the number of words added.
 
-    Looks at the account's pending checkouts and, if given, one session id from
-    a return URL. Each session is read from Stripe on the server, and each payment
-    is credited once, to the account that started it, however often this runs.
-    A checkout that cannot be read is left pending.
+    Looks at the account's pending checkouts. Each session is read from Stripe on the
+    server, and each payment is credited once, to the account that started it, however
+    often this runs. A checkout that cannot be read is left pending.
+
+    ``session_id`` comes from a return URL and is only a hint: it is read first if it has
+    Stripe's form and is one of this account's pending checkouts, and is otherwise ignored,
+    so a made-up or another account's id is never sent to Stripe (SEC-15).
     """
     session_ids = list(store.pending_checkouts(email)) if email else []
-    if session_id and session_id not in session_ids:
-        session_ids.append(session_id)
+    if session_id and valid_session_id(session_id) and session_id in session_ids:
+        session_ids.remove(session_id)
+        session_ids.insert(0, session_id)
 
     credited = 0
     for current in session_ids:

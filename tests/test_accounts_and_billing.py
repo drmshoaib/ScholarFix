@@ -325,10 +325,16 @@ def test_settle_leaves_open_and_drops_expired(store: AccountStore) -> None:
 
 
 def test_settle_credits_the_buyer_not_the_visitor(store: AccountStore) -> None:
-    gateway = FakeGateway({"cs_9": CheckoutStatus("cs_9", PAID, "ada@example.com", PLAN.id)})
+    session_id = "cs_test_" + "9" * 24
+    store.add_pending_checkout(session_id, "ada@example.com", PLAN.id)
+    paid = CheckoutStatus(session_id, PAID, "ada@example.com", PLAN.id)
+    gateway = FakeGateway({session_id: paid})
 
-    settle_checkouts(store, gateway, PLANS, email="mallory@example.com", session_id="cs_9")
-
+    # Ada's return link opened by Mallory: not Mallory's checkout, so not looked up (SEC-15).
+    assert settle_checkouts(store, gateway, PLANS, email="mallory@example.com",
+                            session_id=session_id) == 0
+    assert store.balance("mallory@example.com") == 0
+    assert settle_checkouts(store, gateway, PLANS, email="ada@example.com") == 10_000
     assert store.balance("ada@example.com") == 10_000
     assert store.balance("mallory@example.com") == 0
 

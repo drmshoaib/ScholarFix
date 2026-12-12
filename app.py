@@ -28,7 +28,7 @@ from admin.metrics import is_admin
 from admin.page import render_admin_page
 from analytics.monitoring import init_monitoring
 from billing.plans import load_plans
-from billing.service import settle_checkouts, start_checkout
+from billing.service import settle_checkouts, start_checkout, valid_session_id
 from billing.stripe_gateway import BillingError, StripeGateway
 from config import (
     ADMIN_EMAILS,
@@ -659,9 +659,10 @@ def sync_account() -> None:
         return
     gateway = billing_gateway()
     plans = load_plans(BILLING_PLANS_PATH, STRIPE_PRICE_IDS)
-    returned_id = str(st.query_params.get("session_id") or "")
-    # The id is only a hint: the session is read from Stripe and credited to its own buyer.
-    returned_id = returned_id if returned_id.startswith("cs_") and len(returned_id) < 256 else ""
+    returned_id = st.query_params.get("session_id")
+    # The id is only a hint. settle_checkouts reads it from Stripe only if it is one of this
+    # account's pending checkouts, and credits the session's own buyer (SEC-15).
+    returned_id = returned_id if valid_session_id(returned_id) else ""
     try:
         if outcome == "success":
             added = (

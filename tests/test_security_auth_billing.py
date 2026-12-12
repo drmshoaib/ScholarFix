@@ -18,7 +18,7 @@ import app  # noqa: E402
 import config  # noqa: E402
 from accounts.store import AccountStore, DatabaseUnavailable  # noqa: E402
 from billing.plans import Plan  # noqa: E402
-from billing.service import settle_checkouts, start_checkout  # noqa: E402
+from billing.service import settle_checkouts, start_checkout, valid_session_id  # noqa: E402
 from billing.stripe_gateway import (  # noqa: E402
     EXPIRED,
     OPEN,
@@ -364,21 +364,51 @@ def test_checkout_return_addresses_come_from_configuration(tmp_path: Path) -> No
     assert cancel_url == "https://app.example/?checkout=cancelled"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="SEC-15: the session id from the return URL is sent to Stripe unchecked"
-)
 @pytest.mark.parametrize(
     "session_id",
     ["../../v1/customers", "cs_test_a/../../x", "x" * 5_000, "cs_live_<script>"],
     ids=["path", "path-after-prefix", "very-long", "markup"],
 )
 def test_malformed_session_ids_are_not_looked_up(tmp_path: Path, session_id: str) -> None:
+    """SEC-15: only an id in Stripe's form reaches the gateway."""
     store = AccountStore(tmp_path / "ledger.db")
     gateway = FakeGateway()
 
     settle_checkouts(store, gateway, PLANS, email=None, session_id=session_id)
+    settle_checkouts(store, gateway, PLANS, email=BUYER, session_id=session_id)
 
     assert gateway.looked_up == []
+
+
+def test_another_accounts_session_id_is_not_looked_up(tmp_path: Path) -> None:
+    """SEC-15: a well-formed id from a return link is read only if this account started it."""
+    store = AccountStore(tmp_path / "ledger.db")
+    theirs, ours = "cs_test_" + "a" * 24, "cs_test_" + "b" * 24
+    store.add_pending_checkout(theirs, "someone@example.com", PLAN.id)
+    store.add_pending_checkout(ours, BUYER, PLAN.id)
+    gateway = FakeGateway()
+
+    settle_checkouts(store, gateway, PLANS, email=None, session_id=ours)
+    settle_checkouts(store, gateway, PLANS, email=BUYER, session_id=theirs)
+
+    assert gateway.looked_up == [ours]  # BUYER's own pending checkout, not the link's id
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [
+        ("cs_test_a1B2c3D4e5F6g7H8", True),
+        ("cs_live_" + "Z" * 200, True),
+        ("cs_live_" + "Z" * 201, False),
+        ("cs_test_short", False),
+        ("cs_test_a1B2c3D4e5F6g7H8\n", False),
+        ("cs_prod_a1B2c3D4e5F6g7H8", False),
+        (None, False),
+        (["cs_test_a1B2c3D4e5F6g7H8"], False),
+    ],
+)
+def test_session_id_form(value, valid: bool) -> None:
+    assert valid_session_id(value) is valid
 
 
 class FakeStripe:
