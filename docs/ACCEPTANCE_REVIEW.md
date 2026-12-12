@@ -358,6 +358,8 @@ Stripe will not retry a 200. The deployment guide's smoke test, step 5, would pa
 
 **Fix.** Match each reference entry's first surname and year against the cited pairs, and report entries that nobody cites at medium confidence. Add a summary line "Reference list: N entries". Until that exists, say in "What we checked" that uncited references are checked only for numeric and LaTeX citations.
 
+**Status:** Fixed in b974bfc. `_check_uncited_author_year` reports entries whose first author and year match no citation; tests/test_uncited_author_year.py covers 16 cases, including Gödel, Ł and Á.
+
 ### ACC-7 (Medium): failed and rejected rewrites are free, with no limit per account
 
 **Evidence.**
@@ -408,17 +410,23 @@ The same happens on every run whose period covers the purchase. `delete_account`
 
 **Fix.** Say "received" only when words were credited or the session is paid. Otherwise say that confirmation has not arrived yet, and how to refresh.
 
+**Status:** Fixed in cfcc2df. With nothing credited the return page says "We are confirming your payment"; test_return_from_stripe_does_not_claim_a_payment_that_was_not_verified.
+
 ### ACC-11 (Low): "New document" leaves the previous findings in session memory
 
 **Evidence.** After uploading the Word paper and pressing "New document", `raw_text` was empty but the two findings and the citation summary remained. `reset_document` (app.py:481-488) clears only the file name, the text and the source document. It leaves findings with their quoted sentences, reference results, `rewrite_items` and the journal requirements. The privacy notice says the text is discarded when the user starts a new document.
 
 **Fix.** Clear every key derived from the document in `reset_document`: findings, citation summary, reference results, the .bib file, rewrite items and choices, finding feedback and journal requirements.
 
+**Status:** Fixed in cfcc2df. `reset_document` clears every document-derived key; test_new_document_clears_everything_derived_from_the_manuscript checks the keys and the quoted text.
+
 ### ACC-12 (Low): on a phone, "New document" covers the ScholarFix name
 
 **Evidence.** In the browser at 375 x 812, the workspace top bar draws the "New document" button over "ScholarFix". The cause is in assets/style.css: the brand column may shrink to nothing (`min-width: 0`, `nowrap`, lines 616-625), while the buttons keep their natural width (lines 747-751).
 
 **Fix.** Below about 420 px, hide the brand text and keep the mark, or let the top bar wrap to two lines. Add the workspace at 375 px to the manual QA list.
+
+**Status:** Fixed in bc25fdd. Below 420 px the workspace top bar wraps, with the name on its own line; checked at 375 px in the browser, and test_workspace_top_bar_wraps_on_a_phone.
 
 ### ACC-13 (Low): passages returned unchanged are charged
 
@@ -443,6 +451,8 @@ The same happens on every run whose period covers the purchase. `delete_account`
 **Evidence.** A 5.9 MB .tex file gave "long.tex holds more text, more than we can check in one go". When no word count is known, `upload_problem` puts "more text" into the sentence (app.py:317-322).
 
 **Fix.** When `detail` is 0, say "long.tex is longer than we can check in one go."
+
+**Status:** Fixed in 256f3aa. With no word count the message reads "long.tex is longer than we can check in one go."; test_over_limit_message_without_a_word_count_reads_plainly.
 
 ## 5. What I could not verify, and why
 
