@@ -213,13 +213,17 @@ To turn on real sign-in, leave `REDPEN_DEV_MODE` unset, copy `.streamlit/secrets
 To sell word packs:
 
 1. In Stripe, create a Product with a one-off Price for each pack.
-2. Put each Price ID in `assets/billing_plans.json`. The price shown to customers is read from
-   Stripe, so the file holds only the number of words each pack adds.
+2. Put each Price ID in the environment: `STRIPE_PRICE_PACK_SMALL` and `STRIPE_PRICE_PACK_LARGE`.
+   They override the placeholders in `assets/billing_plans.json`, which holds the number of
+   words each pack adds. The price shown to customers is read from Stripe.
 3. Set `STRIPE_SECRET_KEY` (a test key, `sk_test_...`, until you are ready to charge) and
    `APP_BASE_URL` in `.env`.
+4. For a deployed app, run the webhook service and set `STRIPE_WEBHOOK_SECRET`; see
+   `docs/DEPLOYMENT_GUIDE.md`.
 
-A payment is credited when the customer returns from Stripe or presses "Refresh my balance", and
-each payment is credited once. The ledger is a SQLite file at `~/.scholarfix/scholarfix.db`
+A payment is credited when the customer returns from Stripe, when they press "Refresh my
+balance", when Stripe's webhook arrives, or when `scripts/reconcile_payments.py` finds it. Each
+payment is credited once, whichever route reaches it first. The ledger is a SQLite file at `~/.scholarfix/scholarfix.db`
 unless `SCHOLARFIX_DB_PATH` says otherwise.
 
 Set `DATABASE_URL` to a PostgreSQL URL (`postgresql://...`, as given by Neon, Supabase or a
@@ -270,9 +274,8 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
 - Sign-in and Stripe payments are covered by tests with stand-ins; neither has been run against a live provider yet.
-- There is no Stripe webhook: a customer who pays and never returns to the app is credited at their next "Refresh my balance". There are no refunds, subscriptions or invoices in the app.
+- Refunds are not handled: a refund in Stripe leaves the words in the account. There are no subscriptions or invoices in the app.
 - The default SQLite ledger suits a single server with a persistent disk. Hosts with ephemeral disks, such as Streamlit Community Cloud, need `DATABASE_URL` set to a hosted PostgreSQL database.
-- Signing in reloads the page, so a manuscript uploaded before sign-in must be uploaded again.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
 - The app is not a journal-specific compliance checker.
@@ -284,7 +287,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Named-journal profiles maintained from published author guidelines.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.
-- A Stripe webhook, monthly plans, and a hosted database for the ledger.
+- Monthly plans and handling of refunds.
 - Screenshot gallery from a stabilized hosted deployment.
 - Client workspace model for storing review history and export packs.
 

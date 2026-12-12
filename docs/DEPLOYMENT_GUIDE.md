@@ -90,7 +90,10 @@ account cannot be reached. It tries again after 20 seconds.
    Then create an OAuth client of type "Web application" with the authorised redirect URI
    `https://<your-app>.streamlit.app/oauth2callback`.
 2. Deploy the repository from share.streamlit.io with `app.py` as the main file and Python
-   3.12 under Advanced settings.
+   3.12 under Advanced settings. Community Cloud installs the system packages listed in
+   `packages.txt` at the repository root. It holds `fonts-dejavu-core`, which gives the clean
+   rewrite PDF a font with Greek letters, accented names and mathematical symbols; without it
+   that PDF falls back to Times, which drops some of them.
 3. In the app's Settings > Secrets, paste the filled-in `.streamlit/secrets.toml.example`.
    Generate `cookie_secret` and `ANALYTICS_SALT` with
    `python -c "import secrets; print(secrets.token_urlsafe(32))"`, and keep
