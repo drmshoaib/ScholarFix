@@ -22,9 +22,29 @@ dist/
 .env.*
 !.env.example
 .streamlit/secrets.toml
+.streamlit/*.toml
+!.streamlit/config.toml
+!.streamlit/*.example
 firebase_key.json
-*.db
 serviceAccountKey.json
+*.pem
+*.key
+*.p12
+*.pfx
+*_key.json
+*-key.json
+credentials*.json
+client_secret*.json
+
+# Local databases and their backups
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
 
 # OS/editor files
 .DS_Store

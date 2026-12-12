@@ -3,7 +3,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 18 passed, 1 skipped](https://img.shields.io/badge/tests-18%20passed%2C%201%20skipped-brightgreen.svg)](tests/)
+[![Tests: 942 passed, 63 skipped](https://img.shields.io/badge/tests-942%20passed%2C%2063%20skipped-brightgreen.svg)](tests/)
 [![Streamlit](https://img.shields.io/badge/streamlit-app-FF4B4B.svg)](https://streamlit.io/)
 
 ScholarFix is a Streamlit MVP for academic authors, editors, research groups, and education teams
@@ -65,8 +65,8 @@ ScholarFix helps turn a manuscript review session into an actionable deliverable
 | Difference view | Marks word-level insertions and deletions inline, or shows the texts side by side | Makes AI changes auditable for authors |
 | Reporting | Builds the findings report as PDF or Markdown | Converts review work into client-ready artifacts |
 | Accounts | Sign-in through an OpenID Connect provider such as Google; checks and reports need no account | Authors try the product before signing up |
-| Word allowance | Each account has a ledger of words; a rewrite uses one word per word rewritten, and new accounts get a free allowance | Pay-per-use without a subscription |
-| Payments | Word packs sold through Stripe Checkout; card details never reach the app | A path to charging for rewrites |
+| Word allowance | Each account has a ledger of words; a rewrite is charged by the words (or, for text with few spaces, the length) of each passage it rewrites, and new accounts get a free allowance of 1,000 words | Pay-per-use without a subscription |
+| Payments | Word packs sold through Stripe Checkout; card details never reach the app. A separate webhook service, and a reconciliation script, credit each payment once and remove the unspent words of a refunded pack | A path to charging for rewrites |
 
 ## Workflow
 
@@ -123,46 +123,27 @@ The app uses a `src`-style support structure around a canonical Streamlit entry 
 ```text
 redpen_mvp/
 |-- app.py                         # Canonical Streamlit app
-|-- config.py                      # Central environment and path config
-|-- assets/
-|   |-- logo.png
-|   |-- style.css
-|   |-- readme_client_journey.svg
-|   |-- readme_review_surface.svg
-|   `-- readme_export_pack.svg
-|-- accounts/
-|   `-- store.py                   # Word-allowance ledger (SQLite)
-|-- billing/
-|   |-- plans.py                   # Word packs, read from assets/billing_plans.json
-|   |-- service.py                 # Start a checkout; credit paid checkouts once
-|   `-- stripe_gateway.py          # The Stripe Checkout calls
-|-- bibtex/
-|   `-- bib_matcher.py             # BibTeX parsing and key reconciliation
-|-- feedback/
-|   |-- ai_suggestions.py          # OpenAI-backed rewrite helper
-|   |-- citation_checker.py        # Citation extraction and reference-list checks
-|   |-- findings.py                # Prioritised findings from all checks
-|   |-- journal_checker.py         # Word limits, required sections, citation style
-|   |-- reference_checker.py       # Reference verification against Crossref
-|   |-- rewrite.py                 # Paragraph-by-paragraph section rewriting
-|   `-- math_checker.py            # Math-notation prompts
-|-- parsers/
-|   |-- docx_parser.py
-|   |-- pdf_parser.py
-|   `-- tex_parser.py
-|-- reports/
-|   |-- docx_generator.py          # Word export with tracked changes
-|   |-- pdf_generator.py
-|   `-- report_generator.py
-|-- scripts/
-|   `-- benchmark.py
-|-- utils/
-|   |-- diff_utils.py
-|   |-- sections.py
-|   `-- text_metrics.py
-|-- tests/
+|-- webhook_app.py                 # Stripe webhook service (Starlette), deployed separately
+|-- config.py                      # Settings, start-up checks and limits
+|-- accounts/                      # Ledger store (SQLite or PostgreSQL), migrations, sign-in
+|-- admin/                         # ?page=admin: funnel, revenue net of refunds, AI cost
+|-- analytics/                     # Events without text, optional Sentry, privacy record
+|-- billing/                       # Plans, Checkout, one credit path, webhook handling
+|-- bibtex/                        # BibTeX parsing and key reconciliation
+|-- feedback/                      # Citation, integrity, journal, reference and rewrite checks
+|-- handover/                      # Keeps the open manuscript across the sign-in redirect
+|-- parsers/                       # PDF, Word and LaTeX readers, quality rating, size limits
+|-- reports/                       # PDF, Markdown and tracked-changes Word output
+|-- scripts/                       # init_db.py, reconcile_payments.py, benchmark.py
+|-- utils/                         # Diff, sections, text metrics
+|-- assets/                        # Logo, style, journal profiles, plans, legal pages
+|-- tests/                         # The suite (942 passed, 63 skipped here)
+|-- docs/                          # Reports, owner checklists, roadmap; see below
+|-- .github/workflows/tests.yml    # CI: the suite and ruff, with PostgreSQL 16
 |-- archive/                       # Legacy prototype and placeholders
-|-- requirements.txt
+|-- requirements.txt               # The app
+|-- requirements-webhook.txt       # The webhook service only
+|-- packages.txt                   # System packages for Streamlit Community Cloud
 |-- pyproject.toml
 `-- .env.example
 ```
@@ -172,21 +153,21 @@ redpen_mvp/
 | Layer | Implementation detail |
 | --- | --- |
 | Frontend | Streamlit app with a landing page and a Report, Improve, Export flow |
-| Parsing | PyMuPDF for PDFs, `python-docx` for DOCX, `pylatexenc` for LaTeX |
+| Parsing | PyMuPDF for PDFs (two-column aware), `python-docx` for DOCX, `pylatexenc` for LaTeX; each extraction is rated good, fair or poor |
 | Rewrite | OpenAI chat completion helper with model configured through environment |
 | Reporting | Markdown and ReportLab PDF generation from the findings list |
 | Diff view | Word-level HTML diff with escaped content for safer rendering |
-| Accounts and billing | SQLite ledger with once-only credits, metered rewrites and Stripe Checkout behind a gateway that tests replace |
-| Config | `.env` support with a local development account |
-| Testing | Pytest coverage for metrics, feedback checks, reports, config, parsers, and PDF smoke paths |
+| Accounts and billing | Ledger in SQLite for development and PostgreSQL for production, with versioned migrations (schema version 5), once-only credits, rewrite words reserved before the OpenAI call, and Stripe Checkout behind a gateway that tests replace |
+| Config | `.env` support with a local development account; with `APP_ENV=production` the app and the webhook service refuse to start on missing or unsafe settings |
+| Testing | Pytest over every module, the money path and hostile input; GitHub Actions also runs the PostgreSQL cases |
 
 ## Quick Start
 
-```powershell
-python -m venv .venv
-.venv\Scripts\activate
+```bash
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-copy .env.example .env
+cp .env.example .env             # Windows: copy .env.example .env
 streamlit run app.py
 ```
 
@@ -199,13 +180,15 @@ REDPEN_DEV_MODE=true
 
 For local development, `REDPEN_DEV_MODE=true` signs you in as a test account that can add
 test words from the account menu. Every visitor shares that account, so never set it on a
-deployed app. It is off unless set, and a deployment with no configuration requires real sign-in.
+deployed app. It is off unless set (`.env.example` sets it to `false`), and it works only when
+`APP_BASE_URL` is a localhost address and `APP_ENV` is not `production`; anywhere else it is
+ignored with a warning in the log.
 
 ## Accounts And Payments
 
 Checks, reports and reference verification are free and need no account. A rewrite needs a
 signed-in account and uses one word of its allowance for each word rewritten; a passage that
-fails is not charged. New accounts receive `FREE_TRIAL_WORDS` (1,000 by default).
+fails, is rejected or comes back unchanged is not charged. New accounts receive `FREE_TRIAL_WORDS` (1,000 by default), once per email address.
 
 To turn on real sign-in, leave `REDPEN_DEV_MODE` unset, copy `.streamlit/secrets.toml.example` to
 `.streamlit/secrets.toml` and fill in an OpenID Connect client (the example is for Google).
@@ -213,25 +196,36 @@ To turn on real sign-in, leave `REDPEN_DEV_MODE` unset, copy `.streamlit/secrets
 To sell word packs:
 
 1. In Stripe, create a Product with a one-off Price for each pack.
-2. Put each Price ID in `assets/billing_plans.json`. The price shown to customers is read from
-   Stripe, so the file holds only the number of words each pack adds.
+2. Put each Price ID in the environment: `STRIPE_PRICE_PACK_SMALL` and `STRIPE_PRICE_PACK_LARGE`.
+   They override the placeholders in `assets/billing_plans.json`, which holds the number of
+   words each pack adds. The price shown to customers is read from Stripe.
 3. Set `STRIPE_SECRET_KEY` (a test key, `sk_test_...`, until you are ready to charge) and
    `APP_BASE_URL` in `.env`.
+4. For a deployed app, run the webhook service and set `STRIPE_WEBHOOK_SECRET`; see
+   `docs/DEPLOYMENT_GUIDE.md`.
 
-A payment is credited when the customer returns from Stripe or presses "Refresh my balance", and
-each payment is credited once. The ledger is a SQLite file at `~/.scholarfix/scholarfix.db`
-unless `SCHOLARFIX_DB_PATH` says otherwise.
+The webhook service is a separate small app (`uvicorn webhook_app:app`, installed from
+`requirements-webhook.txt`), because a Streamlit script cannot receive requests from Stripe. Point
+Stripe at `POST /stripe/webhook`; `GET /health` reports the database and its backend. With
+`APP_ENV=production` it refuses to start without `DATABASE_URL` (a PostgreSQL URL) and
+`STRIPE_WEBHOOK_SECRET`.
+
+A payment is credited when the customer returns from Stripe, when they press "Refresh my
+balance", when Stripe's webhook arrives, or when `scripts/reconcile_payments.py` finds it. Each
+payment is credited once, whichever route reaches it first. A refund removes the unspent words of the pack, even if it arrives before the credit. In development the ledger is a SQLite file at
+`~/.scholarfix/scholarfix.db` unless `SCHOLARFIX_DB_PATH` says otherwise.
 
 Set `DATABASE_URL` to a PostgreSQL URL (`postgresql://...`, as given by Neon, Supabase or a
 similar service) to keep the ledger in PostgreSQL instead. This is required on hosts whose disk
 is wiped on restart, such as Streamlit Community Cloud, where it can be set as a top-level secret.
-The tables are created on first use. The URL contains the database password, so keep it out of
+Create the tables with `DATABASE_URL=... python scripts/init_db.py` (`--check` lists pending migrations); the schema is at version 5. On PostgreSQL 15 and later the database role needs `CREATE` on schema `public`. The URL contains the database password, so keep it out of
 the repository.
 
 **Before launch:** the privacy notice and terms in `assets/legal/` are drafts that need legal
-review; fill in their placeholders (operator name and address, effective date, ledger retention
-period, governing law and supervisory authority, refund policy and liability cap) and set
-`CONTACT_EMAIL`.
+review. They hold `[OWNER: ...]` placeholders (operator name and address, effective date,
+governing law and supervisory authority, refund policy and liability cap); with
+`APP_ENV=production` the app will not start until they are filled in. Set `CONTACT_EMAIL` too. The
+owner's full list is `docs/MANUAL_ACTIONS_REQUIRED.md`.
 
 ## Reproducible Local Workflow
 
@@ -245,19 +239,24 @@ period, governing law and supervisory authority, refund policy and liability cap
 
 ## Development Commands
 
-```powershell
-python -m pytest
-python -m ruff check .
-python scripts/benchmark.py
+```bash
+SCHOLARFIX_DB_PATH=$(mktemp -d)/t.db python3 -m pytest -p no:cacheprovider -o addopts="" -W ignore -q -rs
+python3 -m ruff check .
+python3 scripts/benchmark.py
 ```
 
-Ruff and pytest are configured as optional development dependencies in `pyproject.toml`.
+The suite gives 942 passed and 63 skipped on a machine with no PostgreSQL server or LibreOffice:
+62 skips are the PostgreSQL variants of the ledger and webhook tests, and one is a LibreOffice check.
+Set `TEST_DATABASE_URL` to a throwaway PostgreSQL database (its tables are emptied) to run the
+PostgreSQL cases. GitHub Actions runs the whole suite against PostgreSQL 16 on every push. The run at
+`e4cdcbf` is green: 1004 passed, 1 skipped (the LibreOffice check), lint passing. `ruff` reports six E402 errors in `scripts/benchmark.py`, which set
+`sys.path` before importing. Pytest, ruff and httpx are optional development dependencies in `pyproject.toml`.
 
 ## Security And Privacy
 
 - `.env` and `.streamlit/secrets.toml` are ignored.
 - The account ledger stores email addresses and word counts; it holds no manuscript text and no card details.
-- The app sends the chosen section (up to 20,000 characters per request) to the configured OpenAI model only when a rewrite is requested.
+- The app sends the chosen section (up to `REWRITE_MAX_WORDS_PER_REQUEST`, 3,000 words by default) to the configured OpenAI model only when a rewrite is requested. No manuscript is stored.
 - Deterministic checks run locally over extracted text.
 - Reference verification is opt-in and sends the reference list, not the manuscript text, to Crossref.
 - Avoid uploading confidential manuscripts unless the deployment environment, data handling process, and API usage policy are appropriate for that material.
@@ -269,10 +268,10 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - PDF extraction quality depends on the source PDF structure.
 - Reference verification relies on Crossref, which does not index every book, thesis, report or preprint; "not found" means "could not be confirmed".
 - Journal profiles are starting points, not the rules of named journals; the author enters the real limits.
-- Sign-in and Stripe payments are covered by tests with stand-ins; neither has been run against a live provider yet.
-- There is no Stripe webhook: a customer who pays and never returns to the app is credited at their next "Refresh my balance". There are no refunds, subscriptions or invoices in the app.
-- The default SQLite ledger suits a single server with a persistent disk. Hosts with ephemeral disks, such as Streamlit Community Cloud, need `DATABASE_URL` set to a hosted PostgreSQL database.
-- Signing in reloads the page, so a manuscript uploaded before sign-in must be uploaded again.
+- Sign-in and Stripe payments are covered by tests with stand-ins, and the ledger by tests on SQLite and, in CI, on PostgreSQL 16; none has been run against a live provider or the production database yet. An independent review of the finished branch is in `docs/ACCEPTANCE_REVIEW.md`: fifteen of its sixteen issues are fixed and one is partly fixed.
+- Rewrite checks reject changed citations, numbers, signs and equations, but numbers of different units may still move past each other within a passage.
+- A refund in Stripe removes the refunded pack's unspent words through the webhook (`charge.refunded`); disputes are not handled. There are no subscriptions or invoices in the app.
+- SQLite is for development. Production needs `DATABASE_URL` set to a PostgreSQL database, and the app refuses to start in production without it.
 - AI rewrites can alter nuance and must be reviewed by the author.
 - The tracked-changes Word file contains the rewritten section as plain text; it does not edit the uploaded document in place or keep its formatting.
 - The app is not a journal-specific compliance checker.
@@ -284,7 +283,7 @@ Ruff and pytest are configured as optional development dependencies in `pyprojec
 - Named-journal profiles maintained from published author guidelines.
 - Configurable reviewer personas and discipline-specific checklists.
 - Batch processing for multiple manuscripts.
-- A Stripe webhook, monthly plans, and a hosted database for the ledger.
+- Monthly plans and handling of payment disputes.
 - Screenshot gallery from a stabilized hosted deployment.
 - Client workspace model for storing review history and export packs.
 
@@ -298,6 +297,19 @@ ScholarFix demonstrates an end-to-end AI product pattern that clients often ask 
 - Exportable client deliverables.
 - Privacy-aware configuration and secret handling.
 - Testable Python modules behind a simple Streamlit product surface.
+
+## Documentation
+
+| Document | What it holds |
+| --- | --- |
+| `docs/MANUAL_ACTIONS_REQUIRED.md` | What only the owner can do, in order |
+| `docs/COMMERCIAL_LAUNCH_CHECKLIST.md` | The state of every launch item |
+| `docs/DEPLOYMENT_GUIDE.md` | Hosting, settings, the webhook service, backups, smoke test |
+| `docs/TEST_REPORT.md`, `docs/QA_TEST_PLAN.md` | Test results and the test plan |
+| `docs/ACCEPTANCE_REVIEW.md` | The independent review and the status of each issue |
+| `docs/SECURITY_REVIEW.md` | Security findings and their status |
+| `docs/IMPLEMENTATION_REPORT.md`, `docs/EXECUTION_PROGRESS.md` | What was built, and the record of the run |
+| `docs/UNIT_ECONOMICS.md`, `docs/UPDATED_ROADMAP.md` | Costs and pricing; what to do next |
 
 ## Citation
 

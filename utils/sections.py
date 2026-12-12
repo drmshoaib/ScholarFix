@@ -36,11 +36,23 @@ _HEADING_RE = re.compile(
 )
 
 
+# Any numbered heading ("1 Study area", "2.1. Data", "IV. RESULTS") or a LaTeX "§" heading
+# as pylatexenc prints it. Used to end the abstract when the next heading has a name
+# that is not in SECTION_NAMES; a line ending in punctuation is a list item, not a heading.
+_ANY_HEADING_RE = re.compile(
+    r"^[ \t]*(?:§+[ \t]*\S[^\n]*"
+    r"|(?:\d{1,2}(?:\.\d{1,2})*|[IVX]{1,5})\.?[ \t]+[A-Z][^\n]{0,80}?(?<![.,;:])[ \t]*)$",
+    flags=re.MULTILINE,
+)
+
+
 def extract_section(text: str, scope: str, max_chars: int = 3000) -> tuple[str, bool]:
     """Return the excerpt for ``scope`` and whether its heading was found.
 
     ``scope`` is ``"full"`` or a section name such as ``"abstract"``. When the
-    heading is not found the start of the document is returned instead.
+    heading is not found the start of the document is returned instead. The
+    abstract also ends at any numbered heading, so that a first section with
+    an unusual name is not counted as part of it.
     """
     fallback = text.strip()[:max_chars]
     if scope == "full":
@@ -52,6 +64,9 @@ def extract_section(text: str, scope: str, max_chars: int = 3000) -> tuple[str, 
             continue
         start = match.start("inline") if match.group("inline") else match.end()
         end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        if scope.lower() == "abstract":
+            other = _ANY_HEADING_RE.search(text, start, end)
+            end = other.start() if other else end
         body = text[start:end].strip()
         if body:
             return body[:max_chars], True
@@ -93,8 +108,9 @@ def list_sections(text: str) -> list[tuple[str, str]]:
     return sections
 
 
-_LATEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
-_LATEX_ABSTRACT_RE = re.compile(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", flags=re.DOTALL)
+_LATEX_SECTION_RE = re.compile(r"\\section\*?\s*(?:\[[^\]]{0,500}+\])?\s*\{([^{}]*)\}")
+_ABSTRACT_BEGIN = "\\begin{abstract}"
+_ABSTRACT_END = "\\end{abstract}"
 _LATEX_BACK_MATTER_RE = re.compile(
     r"\\begin\{thebibliography\}|\\bibliography\s*\{|\\printbibliography|\\end\{document\}"
 )
@@ -108,13 +124,27 @@ def latex_body(source: str) -> str:
     return body[: back_matter.start()] if back_matter else body
 
 
+def latex_abstract(body: str) -> str:
+    """Text of the first ``abstract`` environment, stripped, or ``""``.
+
+    Found with ``str.find``: a regular expression with a lazy ``.*?`` scanned to the end of
+    the text for every ``\\begin{abstract}`` that had no ``\\end`` (SEC-1).
+    """
+    start = body.find(_ABSTRACT_BEGIN)
+    if start == -1:
+        return ""
+    start += len(_ABSTRACT_BEGIN)
+    end = body.find(_ABSTRACT_END, start)
+    return body[start:end].strip() if end != -1 else ""
+
+
 def latex_sections(source: str) -> list[tuple[str, str]]:
     """Sections of LaTeX source as ``(title, body)``, with the abstract first if present."""
     body = latex_body(source)
     sections = []
-    abstract = _LATEX_ABSTRACT_RE.search(body)
-    if abstract and abstract.group(1).strip():
-        sections.append(("Abstract", abstract.group(1).strip()))
+    abstract = latex_abstract(body)
+    if abstract:
+        sections.append(("Abstract", abstract))
 
     headings = list(_LATEX_SECTION_RE.finditer(body))
     for index, match in enumerate(headings):

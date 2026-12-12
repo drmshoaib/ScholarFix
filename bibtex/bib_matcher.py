@@ -8,23 +8,31 @@ duplicated, and which cited entries lack basic fields.
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 _ENTRY_START_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
 _FIELD_NAME_RE = re.compile(r"\s*,?\s*([A-Za-z][\w:\-]*)\s*=\s*")
 _BARE_VALUE_RE = re.compile(r"[^\s,#{}\"]+")
 _CONCAT_RE = re.compile(r"\s*#\s*")
 _NON_ENTRY_TYPES = {"comment", "string", "preamble"}
+_NEXT_ENTRY_RE = re.compile(r"\n[ \t]*@")
+# Braces, the closing parenthesis of an @type(...) entry, and escaped characters.
+_DELIMITER_RE = re.compile(r"\\.|[{})]", flags=re.DOTALL)
+_BRACE_RE = re.compile(r"\\.|[{}]", flags=re.DOTALL)
 
-_CITE_RE = re.compile(
-    r"\\(?P<cmd>[A-Za-z]*cite[A-Za-z]*)\*?(?:\s*\[[^\]]*\])*\s*\{(?P<keys>[^{}]*)\}"
-)
+# A command is found first and its arguments read only if its name contains "cite", so the
+# name is never backtracked over (SEC-1). Optional arguments are read up to 500 characters.
+_COMMAND_RE = re.compile(r"\\([A-Za-z]+)")
+_CITE_ARGUMENTS_RE = re.compile(r"\*?(?:\s*\[[^\]]{0,500}+\])*+\s*\{(?P<keys>[^{}]*)\}")
 _NON_CITING_COMMANDS = {"citestyle", "setcitestyle", "defcitealias", "bibcite"}
-_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
+_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]{0,500}+\])?\s*\{([^{}]+)\}")
 _BIB_RESOURCE_RE = re.compile(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}")
 
 # Fields every cited entry should carry, plus one venue field for common types.
@@ -53,16 +61,11 @@ class BibEntry:
 
     @property
     def surnames(self) -> list[str]:
-        """Lower-case surnames from the ``author`` field, or ``editor`` if absent."""
-        names = self.fields.get("author") or self.fields.get("editor") or ""
-        surnames = []
-        for name in re.split(r"\s+and\s+", names):
-            name = _plain(name)
-            if not name or name.lower() == "others":
-                continue
-            surname = name.split(",")[0] if "," in name else name.split()[-1]
-            surnames.append(surname.strip().lower())
-        return surnames
+        """Lower-case surnames from the ``author`` field, or ``editor`` if absent.
+
+        LaTeX accents are decoded (``M{\\"u}ller`` gives ``müller``).
+        """
+        return list(_surnames(self.fields.get("author") or self.fields.get("editor") or ""))
 
     def missing_fields(self) -> list[str]:
         """Basic fields this entry lacks."""
@@ -146,25 +149,54 @@ def _plain(value: str) -> str:
     return re.sub(r"[{}\\'\"`^~]", "", value).strip()
 
 
-def _closing_index(text: str, start: int) -> int:
-    """Return the index closing the delimiter at ``start``, or -1 if unbalanced."""
+def latex_to_unicode(value: str) -> str:
+    """Decode LaTeX accents and drop markup: ``{\\'O} Briain`` gives ``Ó Briain``."""
+    if "\\" not in value:
+        return value.replace("{", "").replace("}", "").strip()
+    try:
+        from pylatexenc.latex2text import LatexNodes2Text
+
+        return " ".join(LatexNodes2Text().latex_to_text(value).split())
+    except Exception:  # malformed markup: fall back to stripping it
+        return _plain(value)
+
+
+def fold_name(name: str) -> str:
+    """Lower-case a name and remove accents, so that Müller matches Muller."""
+    name = unicodedata.normalize("NFKD", name.replace("ß", "ss").replace("ø", "o"))
+    name = name.replace("Ø", "O").replace("ł", "l").replace("Ł", "L")
+    return "".join(char for char in name if not unicodedata.combining(char)).lower().strip()
+
+
+@lru_cache(maxsize=4096)
+def _surnames(names: str) -> tuple[str, ...]:
+    surnames = []
+    for name in re.split(r"\s+and\s+", names):
+        name = latex_to_unicode(name)
+        if not name or name.lower() == "others":
+            continue
+        surname = name.split(",")[0] if "," in name else name.split()[-1]
+        surnames.append(surname.strip().lower())
+    return tuple(surnames)
+
+
+def _closing_index(text: str, start: int, end: int | None = None) -> int:
+    """Return the index closing the delimiter at ``start``, or -1 if unbalanced.
+
+    Only ``text[start:end]`` is searched. A backslash escapes the character after it.
+    """
     closer = "}" if text[start] == "{" else ")"
     depth = 0
-    index = start
-    while index < len(text):
-        char = text[index]
-        if char == "\\":
-            index += 2
-            continue
+    for match in _DELIMITER_RE.finditer(text, start, len(text) if end is None else end):
+        char = match.group()
         if char == "{":
             depth += 1
         elif char == "}":
             depth -= 1
             if depth == 0 and closer == "}":
-                return index
+                return match.start()
         elif char == ")" and closer == ")" and depth == 0:
-            return index
-        index += 1
+            return match.start()
     return -1
 
 
@@ -209,9 +241,31 @@ def _parse_fields(body: str) -> dict[str, str]:
     return fields
 
 
+def _brace_partners(text: str) -> dict[int, int]:
+    """The closing brace of every balanced ``{``, by position, found in one pass.
+
+    Gives the same answer as ``_closing_index`` for a brace that is not itself escaped.
+    """
+    partners: dict[int, int] = {}
+    stack: list[int] = []
+    for match in _BRACE_RE.finditer(text):
+        if match.group() == "{":
+            stack.append(match.start())
+        elif match.group() == "}" and stack:
+            partners[stack.pop()] = match.start()
+    return partners
+
+
 def parse_bibtex(text: str) -> list[BibEntry]:
-    """Parse BibTeX text into entries, keeping duplicates in file order."""
+    """Parse BibTeX text into entries, keeping duplicates in file order.
+
+    An entry whose braces do not close stops at the next line that starts with "@", so the
+    rest of the file is not lost. Closing braces are found in one pass over the file, so an
+    unbalanced entry does not cost a scan of the rest of it (SEC-1).
+    """
     text = re.sub(r"(?m)^[ \t]*%.*$", "", text)
+    partners = _brace_partners(text)
+    line_starts = [match.start() for match in _NEXT_ENTRY_RE.finditer(text)]
     entries = []
     position = 0
     while True:
@@ -219,11 +273,14 @@ def parse_bibtex(text: str) -> list[BibEntry]:
         if not start:
             break
         open_index = start.end() - 1
-        close_index = _closing_index(text, open_index)
+        following = bisect.bisect_left(line_starts, open_index)
+        limit = line_starts[following] if following < len(line_starts) else len(text)
+        if text[open_index] == "{":
+            close_index = partners.get(open_index, -1)
+        else:  # @type(...): rare, so searched only as far as the next entry
+            close_index = _closing_index(text, open_index, limit)
         if close_index == -1:
-            # Unbalanced braces: stop this entry at the next one instead of losing the rest.
-            next_entry = re.search(r"\n[ \t]*@", text[open_index:])
-            close_index = open_index + next_entry.start() if next_entry else len(text)
+            close_index = limit
         position = close_index + 1
 
         entry_type = start.group(1).lower()
@@ -249,10 +306,20 @@ def extract_cite_keys(source: str) -> Counter[str]:
     ``\\nocite{*}`` is recorded under the key ``*``.
     """
     keys: Counter[str] = Counter()
-    for match in _CITE_RE.finditer(strip_latex_comments(source)):
-        if match.group("cmd").lower() in _NON_CITING_COMMANDS:
+    source = strip_latex_comments(source)
+    position = 0
+    while command := _COMMAND_RE.search(source, position):
+        position = command.end()
+        name = command.group(1)
+        if "cite" not in name:
             continue
-        for key in match.group("keys").split(","):
+        arguments = _CITE_ARGUMENTS_RE.match(source, position)
+        if not arguments:
+            continue
+        position = arguments.end()
+        if name.lower() in _NON_CITING_COMMANDS:
+            continue
+        for key in arguments.group("keys").split(","):
             if key.strip():
                 keys[key.strip()] += 1
     return keys
@@ -331,14 +398,26 @@ def match_bibliography(cited: Counter[str], bib_text: str) -> BibMatchReport:
 
 
 def find_entry(entries: Iterable[BibEntry], surname: str, year: str) -> BibEntry | None:
-    """Find the entry whose first author and year match an author-year citation."""
-    surname = surname.lower()
+    """Find the entry whose first author and year match an author-year citation.
+
+    Names are compared without accents or case. A name with a particle
+    ("van Dijk") also matches on its last word, because entries differ in
+    where they put the particle.
+    """
+    wanted = fold_name(surname)
+    wanted_last = wanted.split()[-1] if wanted else ""
     year = year[:4]
     fallback = None
     for entry in entries:
-        if entry.year != year or surname not in entry.surnames:
+        if entry.year != year:
             continue
-        if entry.surnames[0] == surname:
+        names = [fold_name(name) for name in entry.surnames]
+        matches = [
+            name == wanted or (name.split() or [""])[-1] == wanted_last for name in names
+        ]
+        if not any(matches):
+            continue
+        if matches[0]:
             return entry
         fallback = fallback or entry
     return fallback

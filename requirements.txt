@@ -1,10 +1,18 @@
-streamlit>=1.40
-PyMuPDF
-pylatexenc
-openai
-reportlab
-python-docx
-python-dotenv
-stripe
-Authlib
-psycopg[binary]
+# Exact versions, so that Streamlit Community Cloud installs what the tests ran on.
+# Streamlit, PyMuPDF and the document libraries were tested locally on 12 December 2026;
+# stripe, Authlib and psycopg ran in the GitHub Actions workflow (PostgreSQL 16).
+# Upgrade deliberately: change a pin, push, and let the tests workflow pass first.
+# Streamlit 1.68 changes AppTest and session-state behaviour, and PyMuPDF 1.28 writes
+# larger PDFs, so neither is a drop-in upgrade.
+streamlit==1.57.0
+PyMuPDF==1.26.3
+pylatexenc==2.10
+openai==1.88.0
+reportlab==4.4.2
+python-docx==1.2.0
+python-dotenv==0.21.0
+stripe==17.1.0
+Authlib==1.9.11
+psycopg[binary]==3.3.10
+# Optional error monitoring: uncomment to install, then set SENTRY_DSN.
+# sentry-sdk>=2,<4

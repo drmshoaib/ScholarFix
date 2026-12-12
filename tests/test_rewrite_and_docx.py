@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -46,6 +47,14 @@ Not prose.
 """
 
 
+PASSAGE_RE = re.compile(r"<<<PASSAGE (\w+)>>>\n(.*)\n<<<END \1>>>", flags=re.DOTALL)
+
+
+def passage_of(messages: list[dict[str, str]]) -> str:
+    """The passage inside the delimiters of the user message."""
+    return PASSAGE_RE.search(messages[-1]["content"]).group(2)
+
+
 class FakeClient:
     """Stands in for the OpenAI client: prefixes each passage, or fails on request."""
 
@@ -54,9 +63,9 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs):
-        prompt = kwargs["messages"][0]["content"]
-        self.prompts.append(prompt)
-        passage = prompt.split("---\n", 1)[1].rsplit("\n---", 1)[0]
+        messages = kwargs["messages"]
+        self.prompts.append("\n".join(message["content"] for message in messages))
+        passage = passage_of(messages)
         if "FAIL" in passage:
             raise RuntimeError("service unavailable")
         message = SimpleNamespace(content=f"Rewritten: {passage}")

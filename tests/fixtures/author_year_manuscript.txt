@@ -1,0 +1,40 @@
+Tidal Straining and Seasonal Mixing in a Synthetic Estuary
+
+Abstract
+We estimate vertical mixing times in a synthetic estuary with a two-layer box model. The study, the data and every reference below are invented for testing.
+
+1 Introduction
+Vertical mixing sets the exchange of salt and heat between the layers of an estuary (Müller 2019; Ó Briain and García 2020). Early work on gravitational circulation (Hansen & Rattray, 1965) remains the starting point, and tidal straining was described soon after (Simpson et al. 1990). Müller (2019) showed that storms dominate the winter signal, while Ó Briain and García (2020) found a weaker effect in summer.
+
+Several studies have reported mixing times of a few days (e.g. Nguyen et al., 2018a, b; Le 2021; De Silva 2017). Others report longer times (see van Dijk et al. 2016; Ødegaard 2022, p. 14). Smith's (2015) review is still widely cited, and Smith and Jones (2015a) extended it to partially mixed systems. The approach of Smith and Jones (2015b) is now standard.
+
+Recent measurements (Kowalczyk et al., 2023; Łukasiewicz, in press; Brown, n.d.) suggest that the mixing time depends on the spring–neap cycle. Brown (n.d.) also notes a dependence on river discharge.
+
+2 Methods
+Profiles were collected in the Summer (2019) campaign and again after the Census (2021). The model was written in Python (2020 release) and fitted with an adaptive Metropolis scheme (Haario et al. 2001). The COVID-19 (2020) restrictions shortened the second campaign. We follow the approach of Taylor (2014) for the prior distributions, as recommended by García (2020).
+
+During March (2020) the instruments were serviced. Table 2 (2021) lists the stations. The interval x ∈ [0, 1] is used for the scaled depth.
+
+3 Results
+The posterior for the mixing time is unimodal (Müller 2019; Ødegaard 2022). Mixing is faster in winter, as predicted by Simpson et al. (1990) and later by Walker (2012).
+
+References
+Brown, A. (n.d.). Notes on river discharge and mixing. Unpublished manuscript.
+De Silva, R. (2017). Mixing in shallow estuaries. Estuarine Studies, 4, 10–22.
+García, L. (2020). Priors for box models. Journal of Synthetic Statistics, 7, 1–12.
+Haario, H., Saksman, E., & Tamminen, J. (2001). An adaptive Metropolis algorithm. Synthetic Computing, 7, 223–242.
+Hansen, D., & Rattray, M. (1965). Gravitational circulation in straits and estuaries. Journal of Synthetic Research, 23, 104–122.
+Kowalczyk, P., Nowak, J., & Zieliński, T. (2023). Spring–neap variation of mixing. Coastal Synthesis, 9, 33–41.
+Le, T. (2021). Fast mixing in tropical estuaries. Synthetic Ocean Letters, 2, 5–9.
+Łukasiewicz, M. (in press). Neap tides and stratification. Coastal Synthesis.
+Müller, H. (2019). Storm-driven mixing in winter. Journal of Synthetic Research, 40, 201–219.
+Nguyen, T., Tran, B., & Pham, C. (2018a). Mixing times from tracer budgets. Estuarine Studies, 5, 1–15.
+Nguyen, T., Tran, B., & Pham, C. (2018b). Mixing times from salinity profiles. Estuarine Studies, 5, 16–30.
+Ó Briain, D., & García, L. (2020). Summer mixing in a stratified estuary. Coastal Synthesis, 6, 77–90.
+Ødegaard, K. (2022). Slow mixing in fjords. Synthetic Fjord Science, 3, 1–20.
+Simpson, J., Brown, J., Matthews, J., & Allen, G. (1990). Tidal straining and estuarine stratification. Synthetic Estuaries, 13, 125–132.
+Smith, J. (2015). A review of estuarine mixing. Annual Synthetic Reviews, 1, 1–30.
+Smith, J., & Jones, K. (2015a). Mixing in partially mixed estuaries. Journal of Synthetic Research, 36, 1–18.
+Smith, J., & Jones, K. (2015b). A standard method for mixing times. Journal of Synthetic Research, 36, 19–40.
+Taylor, G. (2014). Prior distributions for geophysical models. Synthetic Statistics, 2, 50–61.
+van Dijk, A., Bakker, B., & de Vries, C. (2016). Long mixing times in the Wadden Sea. Synthetic Estuaries, 30, 300–315.

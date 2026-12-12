@@ -1,5 +1,15 @@
+[browser]
+# Off, so visitors' browsers send nothing to Streamlit's usage statistics service and get no
+# analytics cookie from it (SEC-7).
+gatherUsageStats = false
+
 [client]
 toolbarMode = "minimal"
+# An uncaught error shows only a generic message: no exception text, type or traceback, which
+# can carry file paths or manuscript text (SEC-8). "none" is the strictest value Streamlit 1.57
+# accepts ("full", "stacktrace", "type", "none"; the legacy false means "stacktrace"). To see
+# tracebacks locally, run: streamlit run app.py --client.showErrorDetails=full
+showErrorDetails = "none"
 
 [server]
 maxUploadSize = 25
