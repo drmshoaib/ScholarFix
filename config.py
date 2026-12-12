@@ -342,6 +342,12 @@ OPENAI_MAX_RETRIES = _env_int("OPENAI_MAX_RETRIES", 2)
 # Most words one rewrite (one press of "Suggest a rewrite") may send, as a cost guard.
 REWRITE_MAX_WORDS_PER_REQUEST = _env_int("REWRITE_MAX_WORDS_PER_REQUEST", 3000)
 
+# Reference verification. Each run looks up to 50 references in Crossref, so a visitor may
+# start this many runs an hour in one session (SEC-5). The pace of requests across all sessions
+# follows Crossref's pool limits; see feedback.reference_checker. Set CROSSREF_MAILTO to a
+# monitored address to use the faster polite pool.
+REFERENCE_CHECKS_PER_HOUR = _env_int("REFERENCE_CHECKS_PER_HOUR", 5)
+
 # Standard prices in US dollars per million tokens, as (input, output), read on 11 December 2026
 # from https://developers.openai.com/api/docs/pricing. They are used only to estimate the cost of
 # each rewrite. Set OPENAI_INPUT_USD_PER_MTOK and OPENAI_OUTPUT_USD_PER_MTOK when a price changes

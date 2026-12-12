@@ -22,6 +22,7 @@ import difflib
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -254,25 +255,115 @@ def collect_references(check_text: str, bib_text: str = "") -> list[Reference]:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Keeping within Crossref's limits (SEC-5)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CrossrefPool:
+    """Crossref's limits for one pool: requests at a time, and requests per second."""
+
+    name: str
+    concurrency: int
+    lookups_per_second: float  # requests for one DOI
+    searches_per_second: float  # every other request
+
+
+# Crossref, "Access and authentication" (updated 16 October 2025). Requests that name a contact
+# address (mailto) go to the polite pool; the others share the public pool.
+PUBLIC_POOL = CrossrefPool("public", concurrency=1, lookups_per_second=5, searches_per_second=1)
+POLITE_POOL = CrossrefPool("polite", concurrency=3, lookups_per_second=10, searches_per_second=3)
+# Longest wait a Retry-After header is obeyed for before the lookup is given up.
+MAX_BACKOFF_SECONDS = 60.0
+
+
+def crossref_contact() -> str:
+    """The contact address for Crossref's polite pool, from CROSSREF_MAILTO, or ``""``."""
+    return os.getenv("CROSSREF_MAILTO", "").strip()
+
+
+def crossref_pool() -> CrossrefPool:
+    """The pool this process's requests go to."""
+    return POLITE_POOL if crossref_contact() else PUBLIC_POOL
+
+
+class _Pacer:
+    """Process-wide pacing of requests to Crossref, shared by every session.
+
+    ``slot`` admits as many requests at a time as the pool allows. ``wait`` spaces requests of
+    one kind so that their rate stays within the pool's limit, and ``pause`` holds every
+    request back after Crossref has asked for less traffic.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, sleep=time.sleep) -> None:
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._slots = {
+            pool.name: threading.BoundedSemaphore(pool.concurrency)
+            for pool in (PUBLIC_POOL, POLITE_POOL)
+        }
+        self._next = {"lookup": 0.0, "search": 0.0}
+        self._paused_until = 0.0
+
+    def slot(self, pool: CrossrefPool) -> threading.BoundedSemaphore:
+        return self._slots[pool.name]
+
+    def wait(self, kind: str, pool: CrossrefPool) -> None:
+        rate = pool.lookups_per_second if kind == "lookup" else pool.searches_per_second
+        with self._lock:
+            now = self._clock()
+            start = max(now, self._next[kind], self._paused_until)
+            self._next[kind] = start + 1.0 / rate
+        if start > now:
+            self._sleep(start - now)
+
+    def pause(self, seconds: float) -> None:
+        with self._lock:
+            self._paused_until = max(self._paused_until, self._clock() + seconds)
+
+
+PACER = _Pacer()
+
+
+def _request_kind(url: str) -> str:
+    """``"lookup"`` for a request about one DOI, ``"search"`` for any other."""
+    return "search" if "?" in url else "lookup"
+
+
+def _retry_delay(headers, attempt: int) -> float:
+    """Seconds to wait before retrying: Retry-After when Crossref sends it, else 2, 4, 8 s."""
+    retry_after = (headers.get("Retry-After", "") if headers else "").strip()
+    if retry_after.isdigit():
+        return float(retry_after)
+    return 2.0 * 2**attempt
+
+
 def http_fetch(url: str) -> tuple[int, dict | None]:
     """GET a JSON document. Returns ``(status, data)``; ``data`` is ``None`` on HTTP errors.
 
-    A rate-limit or overload response is retried after a short wait.
+    Requests are spaced to stay within the pool's rate (see ``PACER``). A rate-limit (429) or
+    overload (503) response holds back every request in the process for the time Crossref
+    asks, or 2, 4 and 8 s, and the request is retried; a wait over ``MAX_BACKOFF_SECONDS``
+    is not made, and the status is returned instead.
     """
-    contact = os.getenv("CROSSREF_MAILTO", "").strip()
+    contact = crossref_contact()
+    pool = crossref_pool()
     agent = f"ScholarFix/0.1 (mailto:{contact})" if contact else "ScholarFix/0.1"
     request = urllib.request.Request(url, headers={"User-Agent": agent})
     for attempt in range(_MAX_ATTEMPTS):
+        PACER.wait(_request_kind(url), pool)
         try:
             with urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 503) or attempt == _MAX_ATTEMPTS - 1:
+            if exc.code not in (429, 503):
                 return exc.code, None
-            retry_after = exc.headers.get("Retry-After", "") if exc.headers else ""
-            time.sleep(
-                min(float(retry_after), 10.0) if retry_after.isdigit() else 2.0 * (attempt + 1)
-            )
+            delay = _retry_delay(exc.headers, attempt)
+            PACER.pause(min(delay, MAX_BACKOFF_SECONDS))
+            if attempt == _MAX_ATTEMPTS - 1 or delay > MAX_BACKOFF_SECONDS:
+                return exc.code, None
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise ReferenceCheckError(str(exc)) from exc
     return 429, None
@@ -495,19 +586,40 @@ def verify_references(
     references: list[Reference],
     fetch: Fetch = http_fetch,
     on_progress: Callable[[int, int], None] | None = None,
-    max_workers: int = 2,
+    max_workers: int | None = None,
 ) -> list[ReferenceResult]:
-    """Look up each reference, in order. A failed lookup becomes an ``error`` result."""
+    """Look up each reference, in order. A failed lookup becomes an ``error`` result.
+
+    Every request holds one of the pool's process-wide slots while it runs, so all sessions
+    together send no more requests at a time than Crossref allows: one in the public pool,
+    three with ``CROSSREF_MAILTO`` set. ``max_workers`` defaults to that number. Once
+    Crossref has answered 429 (too many requests) after its retries, the references not yet
+    sent are not sent, and are reported as errors.
+    """
+    pool = crossref_pool()
+    slot = PACER.slot(pool)
+    stop = threading.Event()
+
+    def paced(url: str) -> tuple[int, dict | None]:
+        with slot:
+            status, data = fetch(url)
+        if status == 429:
+            stop.set()
+        return status, data
 
     def check(reference: Reference) -> ReferenceResult:
+        if stop.is_set():
+            return ReferenceResult(
+                reference, ERROR, "Not looked up: Crossref asked for fewer requests."
+            )
         try:
-            return verify_reference(reference, fetch)
+            return verify_reference(reference, paced)
         except ReferenceCheckError as exc:
             return ReferenceResult(reference, ERROR, f"Lookup failed: {exc}")
 
     results: list[ReferenceResult | None] = [None] * len(references)
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(check, ref): index for index, ref in enumerate(references)}
+    with ThreadPoolExecutor(max_workers=max_workers or pool.concurrency) as executor:
+        futures = {executor.submit(check, ref): index for index, ref in enumerate(references)}
         for done, future in enumerate(as_completed(futures), start=1):
             results[futures[future]] = future.result()
             if on_progress:

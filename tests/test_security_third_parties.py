@@ -163,10 +163,6 @@ def test_each_reference_is_cut_to_a_bounded_length() -> None:
     assert all(len(reference.text) <= reference_checker.MAX_ENTRY_CHARS for reference in references)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-5: two lookups run at once, above Crossref's public-pool limit of one",
-)
 def test_lookups_respect_the_public_pool_concurrency_limit(monkeypatch) -> None:
     """Without CROSSREF_MAILTO the requests go to Crossref's public pool: one at a time.
 
@@ -180,6 +176,171 @@ def test_lookups_respect_the_public_pool_concurrency_limit(monkeypatch) -> None:
     verify_references(references, fetch)
 
     assert fetch.most_active <= 1
+
+
+def references_to_search(count: int) -> list[Reference]:
+    return [
+        Reference(label=f"[{n}]", text=f"Smith {n} tides in estuaries 2020") for n in range(count)
+    ]
+
+
+def test_the_polite_pool_allows_three_lookups_at_a_time_and_no_more(monkeypatch) -> None:
+    monkeypatch.setenv("CROSSREF_MAILTO", "owner@example.com")
+    fetch = FetchRecorder(delay=0.1)
+
+    verify_references(references_to_search(9), fetch)
+
+    assert 2 <= fetch.most_active <= 3
+
+
+def test_the_concurrency_limit_holds_across_sessions(monkeypatch) -> None:
+    """Two visitors verifying at once still send one request at a time in the public pool,
+    even when a caller asks for more workers."""
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+    fetch = FetchRecorder(delay=0.03)
+    sessions = [
+        threading.Thread(target=verify_references, args=(references_to_search(4), fetch),
+                         kwargs={"max_workers": 4})
+        for _ in range(2)
+    ]
+    for session in sessions:
+        session.start()
+    for session in sessions:
+        session.join()
+
+    assert len(fetch.urls) == 8
+    assert fetch.most_active == 1
+
+
+class FakeClock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class Answer:
+    """A successful response for a stand-in ``urlopen``."""
+
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return b"{}"
+
+
+def rate_limited(code: int, retry_after: str | None):
+    import email.message
+    import urllib.error
+
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("https://api.crossref.org/works", code, "", headers, None)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> FakeClock:
+    fake = FakeClock()
+    monkeypatch.setattr(reference_checker, "PACER", reference_checker._Pacer(fake, fake.sleep))
+    return fake
+
+
+def test_requests_are_spaced_to_the_pool_rate(monkeypatch, clock) -> None:
+    """Public pool: searches one per second, DOI lookups five per second."""
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+    times: list[tuple[str, float]] = []
+
+    def fake_urlopen(request, timeout):
+        times.append((request.full_url, clock.now))
+        return Answer()
+
+    monkeypatch.setattr(reference_checker.urllib.request, "urlopen", fake_urlopen)
+    for n in range(3):
+        reference_checker.http_fetch(f"https://api.crossref.org/works?query.bibliographic=x{n}")
+    for n in range(3):
+        reference_checker.http_fetch(f"https://api.crossref.org/works/10.1234/x{n}")
+
+    search_times = [moment for url, moment in times if "?" in url]
+    lookup_times = [moment for url, moment in times if "?" not in url]
+    assert [b - a for a, b in zip(search_times, search_times[1:], strict=False)] == [1.0, 1.0]
+    assert all(b - a >= 0.2 - 1e-9 for a, b in zip(lookup_times, lookup_times[1:], strict=False))
+
+
+def test_a_429_holds_back_every_request_for_the_time_crossref_asks(monkeypatch, clock) -> None:
+    monkeypatch.setenv("CROSSREF_MAILTO", "owner@example.com")
+    answers = [rate_limited(429, "7"), Answer(), Answer()]
+    sent_at: list[float] = []
+
+    def fake_urlopen(request, timeout):
+        sent_at.append(clock.now)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(reference_checker.urllib.request, "urlopen", fake_urlopen)
+    status, _data = reference_checker.http_fetch("https://api.crossref.org/works/10.1234/a")
+    other, _ = reference_checker.http_fetch("https://api.crossref.org/works?query.bibliographic=b")
+
+    assert (status, other) == (200, 200)
+    assert sent_at[1] - sent_at[0] >= 7.0  # the retry waited as asked
+    assert sent_at[2] >= sent_at[0] + 7.0  # and so did the next, different request
+
+
+def test_a_retry_after_beyond_the_limit_is_not_waited_for(monkeypatch, clock) -> None:
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+
+    def fake_urlopen(request, timeout):
+        raise rate_limited(429, "3600")
+
+    monkeypatch.setattr(reference_checker.urllib.request, "urlopen", fake_urlopen)
+    status, data = reference_checker.http_fetch("https://api.crossref.org/works/10.1234/a")
+
+    assert (status, data) == (429, None)
+    assert sum(clock.sleeps) <= reference_checker.MAX_BACKOFF_SECONDS
+
+
+def test_without_retry_after_the_wait_doubles(monkeypatch, clock) -> None:
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+    sent_at: list[float] = []
+
+    def fake_urlopen(request, timeout):
+        sent_at.append(clock.now)
+        raise rate_limited(503, None)
+
+    monkeypatch.setattr(reference_checker.urllib.request, "urlopen", fake_urlopen)
+    status, _ = reference_checker.http_fetch("https://api.crossref.org/works/10.1234/a")
+
+    assert status == 503
+    assert [b - a for a, b in zip(sent_at, sent_at[1:], strict=False)] == [2.0, 4.0, 8.0]
+
+
+def test_remaining_references_are_not_sent_after_crossref_says_slow_down(monkeypatch) -> None:
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+    urls: list[str] = []
+
+    def fetch(url: str):
+        urls.append(url)
+        return 429, None
+
+    results = verify_references(references_to_search(6), fetch)
+
+    assert len(urls) == 1
+    assert len(results) == 6 and all(result.status == "error" for result in results)
 
 
 def test_user_agent_identifies_the_app_and_contact(monkeypatch) -> None:

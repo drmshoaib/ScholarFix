@@ -45,6 +45,7 @@ from config import (
     FREE_TRIAL_WORDS,
     IS_PRODUCTION,
     OPENAI_MODEL,
+    REFERENCE_CHECKS_PER_HOUR,
     REWRITE_MAX_WORDS_PER_REQUEST,
     SENTRY_DSN,
     STRIPE_PRICE_IDS,
@@ -1537,6 +1538,20 @@ def render_journal_control() -> None:
             )
 
 
+def reference_check_wait(now: float | None = None) -> int:
+    """Minutes until this session may verify references again; 0 if it may now (SEC-5).
+
+    Each session may start ``REFERENCE_CHECKS_PER_HOUR`` runs in any hour.
+    """
+    now = time.time() if now is None else now
+    runs = [moment for moment in st.session_state.get("reference_runs", []) if now - moment < 3600]
+    st.session_state.reference_runs = runs
+    if not REFERENCE_CHECKS_PER_HOUR or len(runs) < REFERENCE_CHECKS_PER_HOUR:
+        return 0
+    oldest = sorted(runs)[-REFERENCE_CHECKS_PER_HOUR]
+    return max(1, -(-int(3600 - (now - oldest)) // 60))
+
+
 def render_reference_control() -> None:
     """Let the author verify the reference list against Crossref."""
     references = collect_references(st.session_state.check_text, st.session_state.bib_text)
@@ -1555,7 +1570,8 @@ def render_reference_control() -> None:
     )
     notes = [
         "This sends your reference list to Crossref (crossref.org). "
-        "Your manuscript text is not sent."
+        "Your manuscript text is not sent. Crossref asks for a steady pace, so a long list "
+        "can take a minute or two."
     ]
     if len(references) > MAX_REFERENCES:
         notes.append(f"Only the first {MAX_REFERENCES} references are checked.")
@@ -1564,6 +1580,16 @@ def render_reference_control() -> None:
     label = "Verify again" if st.session_state.reference_results else "Verify references"
     if not st.button(label, type="primary"):
         return
+    wait = reference_check_wait()
+    if wait:
+        st.warning(
+            f"You have verified references {REFERENCE_CHECKS_PER_HOUR} times in the last hour, "
+            "which is the limit we keep to so that Crossref's free service is not overloaded. "
+            f"You can verify again in about {wait} {'minute' if wait == 1 else 'minutes'}. "
+            "The rest of the report is unaffected."
+        )
+        return
+    st.session_state.setdefault("reference_runs", []).append(time.time())
 
     progress = st.progress(0.0, text="Looking up references...")
     results = verify_references(
