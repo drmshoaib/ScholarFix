@@ -84,9 +84,9 @@ Streamlit Community Cloud > the app > Settings > Secrets: paste the filled-in `.
 
 ## 9. Legal pages
 
-- [ ] Replace the `[OWNER: ...]` placeholders in `assets/legal/privacy.md`: operator legal name, address, company number, effective date and supervisory authority. In `assets/legal/terms.md`: the same, plus refund policy, liability cap, and governing law and courts.
+- [ ] Replace the `[OWNER: ...]` placeholders in `assets/legal/privacy.md`: operator legal name, address, company number, effective date and supervisory authority. In `assets/legal/terms.md`: the same, plus refund policy, liability cap, and governing law and courts. With `APP_ENV=production` the app refuses to start while any page outside its editor comment still holds `[OWNER:`, and names the files; in development it only logs a warning.
 - [ ] Remove the editor comment at the top of each file once the notes in it are settled, and delete the "Error reports" paragraph in the privacy notice if you do not use Sentry.
-- [ ] Update `tests/test_legal_pages.py`: it currently asserts that the placeholders are present, as a launch reminder. After filling them it should assert that none remain.
+- [ ] Update `tests/test_legal_pages.py`: several tests assert that the placeholders are present, as a launch reminder (`test_owner_placeholders_are_marked_and_limited`, `test_terms_leave_refund_liability_and_law_to_the_owner`, `test_privacy_notice_covers_what_the_app_does`). After filling them they should assert that none remain. `test_the_shipped_pages_are_checked` follows the files and needs no change.
 - [ ] Have both pages reviewed by a solicitor. Points they should settle: retention periods for purchase records, `events` and `finding_feedback`; the refund and right-to-cancel wording, including that a refund removes the unspent words of the pack; the ICO data protection fee; an EU representative if you serve EU users without an EU establishment; and your DPAs with OpenAI, Stripe, Google, the database host and Streamlit.
 - [ ] Decide VAT handling with an accountant (UK registration threshold £90,000; EU digital sales are taxed where the customer lives).
   Verify: open Privacy and Terms in the app; no `[OWNER: ...]` text shows.

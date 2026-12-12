@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -308,6 +309,37 @@ def validate(
     return problems
 
 
+LEGAL_DIR = ASSETS_DIR / "legal"
+OWNER_PLACEHOLDER = "[OWNER:"
+_EDITOR_COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
+
+
+def legal_placeholder_problems(
+    app_env: str | None = None, legal_dir: Path | None = None
+) -> list[Problem]:
+    """A problem naming the legal pages that still hold ``[OWNER: ...]`` placeholders.
+
+    The placeholders stand for facts only the owner can supply: the operator's name and
+    address, the refund policy, the liability cap and the governing law. Critical in
+    production, where terms that say "[OWNER: refund policy]" cannot be shown to paying
+    customers; a warning otherwise. Editor comments, which visitors never see, are ignored.
+    """
+    pending = sorted(
+        path.name
+        for path in Path(legal_dir or LEGAL_DIR).glob("*.md")
+        if OWNER_PLACEHOLDER in _EDITOR_COMMENT_RE.sub("", path.read_text(encoding="utf-8"))
+    )
+    if not pending:
+        return []
+    return [Problem(
+        "assets/legal",
+        f"The legal pages {', '.join(pending)} in assets/legal still hold {OWNER_PLACEHOLDER} "
+        "...] placeholders. The owner must fill them in (operator, address, refund policy, "
+        "liability cap, governing law) before the app runs in production.",
+        critical=(app_env or APP_ENV).strip().lower() == PRODUCTION,
+    )]
+
+
 _reported: set[str] = set()
 
 
@@ -316,9 +348,11 @@ def startup_problems(
 ) -> list[Problem]:
     """Critical problems for this process's environment; others are logged once.
 
-    In development only an unsafe Stripe key counts as critical.
+    In development only an unsafe Stripe key counts as critical; legal placeholders are
+    critical in production only.
     """
     problems = validate(APP_ENV, auth_configured=auth_configured, cookie_secret=cookie_secret)
+    problems += legal_placeholder_problems(APP_ENV)
     for problem in problems:
         if problem.message not in _reported:
             _reported.add(problem.message)

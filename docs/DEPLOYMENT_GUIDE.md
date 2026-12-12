@@ -118,6 +118,13 @@ and `CROSSREF_MAILTO`, a monitored address that moves reference lookups to Cross
 pool (three requests at a time instead of one); the start-up check warns about the first and
 does not check the second.
 
+The legal pages in `assets/legal` hold `[OWNER: ...]` placeholders for facts only the owner
+can supply: the operator's name, address and company number, the effective date, the refund
+policy, the liability cap, the governing law and the supervisory authority. In production the
+app refuses to start while any of them remains outside the editor comments, and names the
+files. Fill them in, and have the pages reviewed, before the first deployment with
+`APP_ENV=production`.
+
 Streamlit sets its sign-in cookies without the `Secure` flag, and no setting changes that
 (SEC-20). Serve the app only over HTTPS, which Community Cloud does, and confirm in the
 browser's developer tools on the live site that the cookies are sent only over HTTPS.
