@@ -1,0 +1,358 @@
+"""Sign-in, the word allowance, rewrite charging and Stripe settlement.
+
+The rewrite tests call ``app.run_rewrite`` in Streamlit's bare mode with the OpenAI call
+replaced, so no request leaves the machine.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("SCHOLARFIX_DB_PATH", os.path.join(tempfile.mkdtemp(), "ledger.db"))
+
+import pytest  # noqa: E402
+
+import app  # noqa: E402
+import config  # noqa: E402
+from accounts.store import AccountStore  # noqa: E402
+from billing.plans import Plan  # noqa: E402
+from billing.service import settle_checkouts, start_checkout  # noqa: E402
+from billing.stripe_gateway import (  # noqa: E402
+    EXPIRED,
+    OPEN,
+    PAID,
+    BillingError,
+    CheckoutLink,
+    CheckoutStatus,
+    StripeGateway,
+)
+from feedback.rewrite import RewriteItem  # noqa: E402
+
+testing = pytest.importorskip("streamlit.testing.v1")
+
+PLAN = Plan(id="pack_small", label="10,000 words", words=10_000, stripe_price_id="price_123")
+PLANS = {PLAN.id: PLAN}
+BUYER = "buyer@example.com"
+
+
+# ---------------------------------------------------------------------------
+# Sign-in and development mode
+# ---------------------------------------------------------------------------
+
+
+class FakeUser(dict):
+    """Stands in for ``st.user`` with the claims of a signed-in visitor."""
+
+    is_logged_in = True
+
+
+def test_verified_google_email_signs_in(monkeypatch) -> None:
+    monkeypatch.setattr(app, "DEV_MODE", False)
+    monkeypatch.setattr(app.st, "user", FakeUser(email=BUYER, email_verified=True))
+
+    assert app.current_email() == BUYER
+
+
+def test_visitor_without_sign_in_has_no_account(monkeypatch) -> None:
+    class SignedOut(dict):
+        is_logged_in = False
+
+    monkeypatch.setattr(app, "DEV_MODE", False)
+    monkeypatch.setattr(app.st, "user", SignedOut(email=BUYER))
+
+    assert app.current_email() is None
+
+
+@pytest.mark.xfail(
+    strict=True, reason="SEC-9: an email the provider marks unverified is accepted as the account"
+)
+def test_unverified_email_is_not_accepted(monkeypatch) -> None:
+    monkeypatch.setattr(app, "DEV_MODE", False)
+    monkeypatch.setattr(app.st, "user", FakeUser(email=BUYER, email_verified=False))
+
+    assert app.current_email() is None
+
+
+def test_test_words_are_only_given_in_development_mode(tmp_path: Path, monkeypatch) -> None:
+    store = AccountStore(tmp_path / "ledger.db")
+    monkeypatch.setattr(app, "account_store", lambda: store)
+    monkeypatch.setattr(app, "DEV_MODE", False)
+
+    app.add_test_words()
+
+    assert store.balance(app.DEV_EMAIL) == 0
+
+
+def test_rewrite_needs_sign_in(tmp_path: Path, monkeypatch) -> None:
+    import streamlit as st
+
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "ledger.db")
+    monkeypatch.setattr(config, "DATABASE_URL", "")
+    monkeypatch.setattr(config, "DEV_MODE", False)
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "")
+    st.cache_resource.clear()
+    at = testing.AppTest.from_file(str(app.__file__), default_timeout=30)
+    at.session_state["file_name"] = "paper.tex"
+    at.session_state["raw_text"] = "Introduction\n\nSome words about results."
+    at.session_state["check_text"] = "\\section{Introduction} Some words about results."
+    at.session_state["is_latex"] = True
+    at.session_state["step_choice"] = "Improve"
+    at.run()
+    st.cache_resource.clear()
+
+    assert not at.exception
+    labels = [button.label for button in at.button]
+    assert "Suggest a rewrite" not in labels
+    assert "Sign in to continue" in labels
+    assert "Add 5,000 test words" not in labels
+
+
+# ---------------------------------------------------------------------------
+# Rewrite charging
+# ---------------------------------------------------------------------------
+
+PARAGRAPH = " ".join(["word"] * 100) + "."
+SECTION = "\n\n".join([PARAGRAPH] * 6)  # six 100-word paragraphs, 600 words
+
+
+@pytest.fixture
+def rewrite_harness(tmp_path: Path, monkeypatch):
+    """``app.run_rewrite`` against a temporary ledger, with the OpenAI call replaced."""
+    store = AccountStore(tmp_path / "ledger.db")
+    store.add_words(BUYER, 1_000, "Purchase")
+    app.init_session_state()
+    monkeypatch.setitem(app.st.session_state, "is_latex", False)
+    monkeypatch.setattr(app, "account_store", lambda: store)
+    monkeypatch.setattr(app, "current_email", lambda: BUYER)
+    return store
+
+
+def words_sent(passages) -> int:
+    return sum(len(text.split()) for text, rewritable in passages if rewritable)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="SEC-3: words are charged after the OpenAI call and capped at the balance left",
+)
+def test_overlapping_rewrites_cannot_exceed_the_balance(rewrite_harness, monkeypatch) -> None:
+    """Two tabs start a 600-word rewrite each on a 1,000-word balance.
+
+    The second tab passes the balance check while the first is waiting for OpenAI; the
+    first then pays only what is left: 1,200 words are rewritten for 1,000.
+    """
+    store = rewrite_harness
+    rewritten = []
+    started = []
+
+    def fake_rewrite(passages, **_kwargs):
+        if not started:
+            started.append(True)
+            app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+        rewritten.append(words_sent(passages))
+        return [RewriteItem(original=text, rewrite=text + " Indeed.") for text, _ in passages]
+
+    monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
+    app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+
+    charged = 1_000 - store.balance(BUYER)
+    assert sum(rewritten) == charged
+
+
+def test_failed_passages_are_not_charged(rewrite_harness, monkeypatch) -> None:
+    store = rewrite_harness
+
+    def half_fails(passages, **_kwargs):
+        return [
+            RewriteItem(text, text + " Indeed.", error="timeout" if index % 2 else "")
+            for index, (text, _) in enumerate(passages)
+        ]
+
+    monkeypatch.setattr(app, "rewrite_passages", half_fails)
+    app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+
+    assert 1_000 - store.balance(BUYER) == 3 * 100
+
+
+def test_rewrite_is_refused_without_enough_words(rewrite_harness, monkeypatch) -> None:
+    store = rewrite_harness
+    store.charge(BUYER, 900, "Earlier rewrite")
+    calls = []
+    monkeypatch.setattr(app, "rewrite_passages", lambda *args, **kwargs: calls.append(1))
+
+    app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
+
+    assert calls == []
+    assert store.balance(BUYER) == 100
+
+
+@pytest.mark.xfail(
+    strict=True, reason="SEC-14: the ledger keeps the section heading from the manuscript"
+)
+def test_ledger_does_not_keep_manuscript_headings(rewrite_harness, monkeypatch) -> None:
+    store = rewrite_harness
+    monkeypatch.setattr(
+        app,
+        "rewrite_passages",
+        lambda passages, **_: [RewriteItem(text, text + " Indeed.") for text, _ in passages],
+    )
+
+    label = "Outcomes of the confidential Trial XJ-7 (600 words)"
+    app.run_rewrite(label, SECTION, "Neutral", "Specialists in my field", "Light")
+
+    reasons = " ".join(entry.reason for entry in store.history(BUYER))
+    assert "XJ-7" not in reasons
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="SEC-6: words are counted by spaces, so text joined by commas is nearly free",
+)
+def test_charge_follows_the_length_of_the_text(rewrite_harness, monkeypatch) -> None:
+    """1,450 characters of prose joined by commas are sent to OpenAI and charged as one word."""
+    store = rewrite_harness
+    sent = []
+
+    def fake_rewrite(passages, **_kwargs):
+        sent.extend(text for text, rewritable in passages if rewritable)
+        return [RewriteItem(text, text + " Indeed.") for text, _ in passages]
+
+    monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
+    app.run_rewrite("Results", ",".join(["word"] * 290) + ".", "Neutral",
+                    "Specialists in my field", "Light")
+
+    characters = sum(len(text) for text in sent)
+    assert characters > 1_000
+    assert 1_000 - store.balance(BUYER) >= characters // 10
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="SEC-6: max_tokens is 2,000 for every passage, whatever its length or charge",
+)
+def test_rewrite_output_budget_follows_the_input() -> None:
+    """A passage charged at eight words should not be allowed 2,000 output tokens."""
+    from feedback.ai_suggestions import suggest_rewording
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.kwargs = {}
+            self.chat = self
+            self.completions = self
+
+        def create(self, **kwargs):
+            self.kwargs = kwargs
+            message = type("M", (), {"content": "Rewritten."})
+            return type("R", (), {"choices": [type("C", (), {"message": message})]})
+
+    client = Recorder()
+    passage = "Eight short words that a reader can follow."
+    suggest_rewording(passage, client=client)
+
+    assert client.kwargs["max_tokens"] <= 4 * len(passage)
+
+
+# ---------------------------------------------------------------------------
+# Stripe settlement
+# ---------------------------------------------------------------------------
+
+
+class FakeGateway:
+    def __init__(self, states=None) -> None:
+        self.states = states or {}
+        self.looked_up: list[str] = []
+        self.created = []
+
+    def create_checkout(self, plan, email, success_url, cancel_url):
+        self.created.append((success_url, cancel_url))
+        return CheckoutLink(session_id="cs_test_new", url="https://checkout.stripe.com/x")
+
+    def checkout_status(self, session_id):
+        self.looked_up.append(session_id)
+        if session_id not in self.states:
+            raise BillingError("no such session")
+        return self.states[session_id]
+
+
+def test_replayed_return_links_credit_the_buyer_once(tmp_path: Path) -> None:
+    store = AccountStore(tmp_path / "ledger.db")
+    store.add_pending_checkout("cs_test_paid", BUYER, PLAN.id)
+    gateway = FakeGateway({"cs_test_paid": CheckoutStatus("cs_test_paid", PAID, BUYER, PLAN.id)})
+
+    credited = [
+        settle_checkouts(store, gateway, PLANS, email=BUYER, session_id="cs_test_paid"),
+        settle_checkouts(store, gateway, PLANS, email=None, session_id="cs_test_paid"),
+        settle_checkouts(store, gateway, PLANS, email="thief@example.com",
+                         session_id="cs_test_paid"),
+    ]
+
+    assert credited == [10_000, 0, 0]
+    assert store.balance(BUYER) == 10_000
+    assert store.balance("thief@example.com") == 0
+
+
+def test_checkout_return_addresses_come_from_configuration(tmp_path: Path) -> None:
+    store = AccountStore(tmp_path / "ledger.db")
+    gateway = FakeGateway()
+
+    start_checkout(store, gateway, PLAN, BUYER, "https://app.example/")
+
+    success_url, cancel_url = gateway.created[0]
+    assert success_url == "https://app.example/?checkout=success&session_id={CHECKOUT_SESSION_ID}"
+    assert cancel_url == "https://app.example/?checkout=cancelled"
+
+
+@pytest.mark.xfail(
+    strict=True, reason="SEC-15: the session id from the return URL is sent to Stripe unchecked"
+)
+@pytest.mark.parametrize(
+    "session_id",
+    ["../../v1/customers", "cs_test_a/../../x", "x" * 5_000, "cs_live_<script>"],
+    ids=["path", "path-after-prefix", "very-long", "markup"],
+)
+def test_malformed_session_ids_are_not_looked_up(tmp_path: Path, session_id: str) -> None:
+    store = AccountStore(tmp_path / "ledger.db")
+    gateway = FakeGateway()
+
+    settle_checkouts(store, gateway, PLANS, email=None, session_id=session_id)
+
+    assert gateway.looked_up == []
+
+
+class FakeStripe:
+    """Replaces the stripe module: returns one scripted Checkout Session."""
+
+    def __init__(self, session: dict) -> None:
+        stripe = self
+
+        class Session:
+            @staticmethod
+            def retrieve(session_id, api_key=None):
+                return stripe.session
+
+        self.session = session
+        self.checkout = type("Checkout", (), {"Session": Session})
+
+
+def test_open_checkout_stays_pending() -> None:
+    gateway = StripeGateway("sk_test_x", client=FakeStripe({"status": "open"}))
+
+    assert gateway.checkout_status("cs_test_1").state == OPEN
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="SEC-16: a completed checkout awaiting a delayed payment is treated as expired",
+)
+def test_completed_checkout_awaiting_payment_is_not_dropped() -> None:
+    session = {
+        "status": "complete",
+        "payment_status": "unpaid",
+        "client_reference_id": BUYER,
+        "metadata": {"plan_id": PLAN.id},
+    }
+    gateway = StripeGateway("sk_test_x", client=FakeStripe(session))
+
+    assert gateway.checkout_status("cs_test_1").state != EXPIRED
