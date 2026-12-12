@@ -145,7 +145,7 @@ def test_too_much_latex_is_explained(tmp_path) -> None:
 
     message = load_file(path).error[0].value
 
-    assert "holds more text, more than we can check in one go" in message
+    assert "huge.tex is longer than we can check in one go." in message
     assert "Upload one chapter or section at a time." in message
 
 

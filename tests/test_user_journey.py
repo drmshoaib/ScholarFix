@@ -336,6 +336,14 @@ def test_too_large_and_too_long_files_are_explained() -> None:
     assert level == "error" and "25 MB" in message and "one chapter at a time" in message
     level, message = app_module.upload_problem("too_long", "thesis.tex", 400_000)
     assert "400,000 words" in message and "one chapter or section at a time" in message
+    assert "holds about 400,000 words, which is more than we can check in one go." in message
+
+
+def test_over_limit_message_without_a_word_count_reads_plainly() -> None:
+    level, message = app_module.upload_problem("too_long", "long.tex", 0)
+    assert level == "error"
+    assert message.startswith("long.tex is longer than we can check in one go.")
+    assert "more text" not in message
 
 
 def test_oversize_data_is_refused_without_reading_it() -> None:

@@ -315,11 +315,12 @@ def upload_problem(kind: str, name: str, detail: int = 0) -> tuple[str, str]:
             "chapter at a time."
         )
     if kind == "too_long":
-        amount = f"about {detail:,} words" if detail else "more text"
-        return "error", (
-            f"{name} holds {amount}, more than we can check in one go. "
-            "Upload one chapter or section at a time."
+        size = (
+            f"holds about {detail:,} words, which is more than we can check in one go"
+            if detail
+            else "is longer than we can check in one go"
         )
+        return "error", f"{name} {size}. Upload one chapter or section at a time."
     if kind == "too_many_pages":
         return "error", (
             f"{name} has {detail:,} pages, and we read up to {MAX_PDF_PAGES:,} at a time. "
