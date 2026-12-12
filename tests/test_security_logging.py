@@ -48,8 +48,8 @@ def test_failed_extraction_logs_no_manuscript_text(caplog, session, name, data) 
     assert MARKER not in logged_text(caplog)
 
 
-@pytest.mark.xfail(strict=True, reason="SEC-13: the uploaded file name is written to the log")
 def test_failed_extraction_logs_no_file_name(caplog, session) -> None:
+    """SEC-13: only the extension and the exception type are logged."""
     caplog.set_level(logging.DEBUG)
 
     app.load_document(FILE_NAME, b"not a zip file")
@@ -78,7 +78,12 @@ def test_failed_rewrite_logs_no_passage_text(caplog) -> None:
 def test_database_url_is_hidden_from_repr(monkeypatch) -> None:
     from accounts import store
 
-    fake_psycopg = types.SimpleNamespace(connect=lambda *args, **kwargs: None)
+    # Real psycopg always has both exception classes; the store catches them.
+    fake_psycopg = types.SimpleNamespace(
+        connect=lambda *args, **kwargs: None,
+        OperationalError=type("OperationalError", (Exception,), {}),
+        InterfaceError=type("InterfaceError", (Exception,), {}),
+    )
     monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
     dialect = store._PostgresDialect("postgresql://ledger:pa55-w0rd-xyz@db.example/ledger")
 

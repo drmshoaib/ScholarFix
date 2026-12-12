@@ -316,6 +316,7 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
 
     problem: tuple[str, int] | None = None
     holder = st.empty()
+    # Outside a running app (bare mode, as in tests) the status container is None.
     with holder.status(f"Reading {label or name}", expanded=True) as status:
         st.write("Extracting the text...")
         try:
@@ -342,7 +343,10 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
             problem = ("too_long", words)
 
         if problem:
-            status.update(label="This file could not be checked", state="error", expanded=False)
+            if status is not None:
+                status.update(
+                    label="This file could not be checked", state="error", expanded=False
+                )
         else:
             st.write("Checking citations, references and sentences...")
             st.session_state.failed_upload = None
@@ -378,7 +382,8 @@ def load_document(name: str, data: bytes, label: str | None = None) -> bool:
                 low=counts["low"],
                 words=words,
             )
-            status.update(label="Report ready", state="complete", expanded=False)
+            if status is not None:
+                status.update(label="Report ready", state="complete", expanded=False)
 
     if problem:
         holder.empty()  # the message below says more than a collapsed error status would
@@ -1861,7 +1866,7 @@ def run_rewrite(label: str, text: str, tone: str, audience: str, amount: str) ->
             )
         analytics.track(
             "rewrite_failed", email,
-            error="unavailable" if "unavailable" in failures else sorted(set(failures))[0],
+            error="unavailable" if "unavailable" in failures else min(failures, default="none"),
             words=needed, failed=usage.passages_failed, model=usage.model, amount=amount,
             cost_micro_usd=usage.cost_micro_usd,
         )

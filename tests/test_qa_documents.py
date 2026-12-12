@@ -235,11 +235,16 @@ def test_a_long_thesis_in_word_is_read_and_checked() -> None:
 
 def test_an_upload_replaces_the_previous_document_completely() -> None:
     pytest.importorskip("pylatexenc")
-    assert app.load_document("first.tex", b"First manuscript text about tides [1].")
+    # Each document is over the 20-word minimum that app.load_document asks for.
+    filler = (
+        b" The tidal range sets the rate of mixing along the estuary in every season,"
+        b" and the river flow sets how far the salt reaches."
+    )
+    assert app.load_document("first.tex", b"First manuscript text about tides [1]." + filler)
     app.st.session_state.rewrite_items = [RewriteItem("a", "b")]
     app.st.session_state.bib_text = "@article{x, title={T}}"
 
-    assert app.load_document("second.tex", b"Second manuscript about rivers [2].")
+    assert app.load_document("second.tex", b"Second manuscript about rivers [2]." + filler)
 
     state = app.st.session_state
     assert "First" not in state.raw_text
@@ -251,12 +256,9 @@ def test_an_upload_replaces_the_previous_document_completely() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-1: the Word export fails on control characters in the file or section name",
-)
 @pytest.mark.parametrize("title", ["Results\x0c", "Intro\x00duction", "Tab\x0bbed"])
 def test_word_export_accepts_control_characters_in_titles(title: str) -> None:
+    """QA-1: the title is cleaned of XML-illegal characters like the body text."""
     pytest.importorskip("docx")
 
     data = generate_tracked_changes_docx(f"paper.tex: {title}", [RewriteItem("a b", "a c")], [True])

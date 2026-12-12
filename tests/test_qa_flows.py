@@ -104,12 +104,12 @@ def test_rewrite_with_openai_unavailable_charges_nothing(tmp_path: Path, monkeyp
     assert app.st.session_state.rewrite_items == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA-2: when the account database cannot be opened, every page fails",
-)
 def test_free_checks_still_work_when_the_database_is_down(app_test, monkeypatch) -> None:
-    """A database outage should cost sign-in and rewrites, not the free report."""
+    """QA-2: a database outage costs sign-in and rewrites, not the free report.
+
+    Without psycopg installed this goes through the store's import error; with it, through
+    ``DatabaseUnavailable`` (also covered in test_handover_and_app_platform.py).
+    """
     monkeypatch.setattr(config, "DATABASE_URL", "postgresql://user:pw@unreachable.invalid/db")
 
     at = app_test().run()

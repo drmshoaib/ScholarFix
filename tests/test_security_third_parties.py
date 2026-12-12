@@ -181,13 +181,17 @@ def test_rewrite_sends_only_the_chosen_rewritable_passages() -> None:
     prompts: list[str] = []
 
     class Client:
+        """Answers with a faithful rewrite, so no passage is sent again after a rejection."""
+
         def __init__(self) -> None:
             self.chat = self
             self.completions = self
 
         def create(self, **kwargs):
-            prompts.append(kwargs["messages"][-1]["content"])
-            message = type("M", (), {"content": "Rewritten passage."})
+            prompt = kwargs["messages"][-1]["content"]
+            prompts.append(prompt)
+            passage = prompt.split("\n")[1]  # the text between the passage markers
+            message = type("M", (), {"content": passage.replace(" today", "")})
             return type("R", (), {"choices": [type("C", (), {"message": message})]})
 
     passages = [

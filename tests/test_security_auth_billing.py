@@ -65,10 +65,8 @@ def test_visitor_without_sign_in_has_no_account(monkeypatch) -> None:
     assert app.current_email() is None
 
 
-@pytest.mark.xfail(
-    strict=True, reason="SEC-9: an email the provider marks unverified is accepted as the account"
-)
 def test_unverified_email_is_not_accepted(monkeypatch) -> None:
+    """SEC-9: accounts.identity.email_from_identity refuses ``email_verified: false``."""
     monkeypatch.setattr(app, "DEV_MODE", False)
     monkeypatch.setattr(app.st, "user", FakeUser(email=BUYER, email_verified=False))
 
@@ -133,6 +131,16 @@ def words_sent(passages) -> int:
     return sum(len(text.split()) for text, rewritable in passages if rewritable)
 
 
+def checked(text: str) -> RewriteItem:
+    """A rewrite that passed the checks, shaped as ``rewrite_passages`` returns one."""
+    return RewriteItem(text, text + " Indeed.", words_charged=len(text.split()))
+
+
+def timed_out(text: str) -> RewriteItem:
+    """A passage whose request failed: kept as written, with ``failure`` set and no charge."""
+    return RewriteItem(text, text, error="APITimeoutError", failure="service")
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="SEC-3: words are charged after the OpenAI call and capped at the balance left",
@@ -152,7 +160,7 @@ def test_overlapping_rewrites_cannot_exceed_the_balance(rewrite_harness, monkeyp
             started.append(True)
             app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
         rewritten.append(words_sent(passages))
-        return [RewriteItem(original=text, rewrite=text + " Indeed.") for text, _ in passages]
+        return [checked(text) for text, _ in passages]
 
     monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
     app.run_rewrite("Results", SECTION, "Neutral", "Specialists in my field", "Light")
@@ -166,7 +174,7 @@ def test_failed_passages_are_not_charged(rewrite_harness, monkeypatch) -> None:
 
     def half_fails(passages, **_kwargs):
         return [
-            RewriteItem(text, text + " Indeed.", error="timeout" if index % 2 else "")
+            timed_out(text) if index % 2 else checked(text)
             for index, (text, _) in enumerate(passages)
         ]
 
@@ -188,15 +196,13 @@ def test_rewrite_is_refused_without_enough_words(rewrite_harness, monkeypatch) -
     assert store.balance(BUYER) == 100
 
 
-@pytest.mark.xfail(
-    strict=True, reason="SEC-14: the ledger keeps the section heading from the manuscript"
-)
 def test_ledger_does_not_keep_manuscript_headings(rewrite_harness, monkeypatch) -> None:
+    """SEC-14: ledger reasons are fixed phrases with counts, never the section's name."""
     store = rewrite_harness
     monkeypatch.setattr(
         app,
         "rewrite_passages",
-        lambda passages, **_: [RewriteItem(text, text + " Indeed.") for text, _ in passages],
+        lambda passages, **_: [checked(text) for text, _ in passages],
     )
 
     label = "Outcomes of the confidential Trial XJ-7 (600 words)"
@@ -217,7 +223,7 @@ def test_charge_follows_the_length_of_the_text(rewrite_harness, monkeypatch) -> 
 
     def fake_rewrite(passages, **_kwargs):
         sent.extend(text for text, rewritable in passages if rewritable)
-        return [RewriteItem(text, text + " Indeed.") for text, _ in passages]
+        return [checked(text) for text, _ in passages]
 
     monkeypatch.setattr(app, "rewrite_passages", fake_rewrite)
     app.run_rewrite("Results", ",".join(["word"] * 290) + ".", "Neutral",
@@ -342,11 +348,8 @@ def test_open_checkout_stays_pending() -> None:
     assert gateway.checkout_status("cs_test_1").state == OPEN
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SEC-16: a completed checkout awaiting a delayed payment is treated as expired",
-)
 def test_completed_checkout_awaiting_payment_is_not_dropped() -> None:
+    """SEC-16, delayed payments: a complete but unpaid session is processing, not expired."""
     session = {
         "status": "complete",
         "payment_status": "unpaid",
