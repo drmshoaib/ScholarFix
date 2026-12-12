@@ -187,8 +187,50 @@ def test_unusual_encodings_go_through_checks_and_exports(encoding: str) -> None:
     raw = run_everything(f"{encoding}.tex", ENCODED_LATEX[encoding])
 
     assert raw.strip()
-    if encoding in {"latin-1", "invalid-utf-8"}:
-        assert "�" in raw  # undecodable bytes become the replacement character
+    # Bytes that are not UTF-8 are read as Windows-1252, so a Latin-1 file keeps its accents
+    # (the earlier expectation of U+FFFD here assumed UTF-8 with replacement; see
+    # docs/work/G-final-integration.md). Only bytes Windows-1252 leaves undefined become U+FFFD,
+    # as test_bytes_that_are_not_utf8_are_read_as_windows_1252 checks.
+    if encoding == "latin-1":
+        assert "Café, naïve résumé and Grüße [1]." in raw
+    if encoding == "invalid-utf-8":
+        assert raw.startswith("Valid start ") and raw.endswith(" invalid bytes [1].")
+    if encoding in {"utf-16", "utf-8-bom"}:
+        assert raw.lstrip("\ufeff").startswith("Estuary mixing results")
+
+
+@pytest.mark.parametrize(
+    ("data", "expected", "guessed"),
+    [
+        ("Gr\xfc\xdfe".encode("latin-1"), "Grüße", True),
+        # UTF-8 with one stray Latin-1 byte: both accents survive.
+        ("Café ".encode() + b"na\xefve", "Café naïve", True),
+        # 0x81 is undefined in Windows-1252, so it alone becomes U+FFFD.
+        (b"before \x81 after", "before \ufffd after", True),
+        ("Tides and mixing.".encode("utf-16"), "Tides and mixing.", False),
+        ("Tides and mixing.".encode("utf-16-le"), "Tides and mixing.", False),
+        ("\ufeffTides [1].".encode(), "Tides [1].", False),
+        ("河口の混合".encode(), "河口の混合", False),
+    ],
+)
+def test_bytes_that_are_not_utf8_are_read_as_windows_1252(
+    data: bytes, expected: str, guessed: bool
+) -> None:
+    from parsers.text_cleanup import decode_text
+
+    assert decode_text(data) == (expected, guessed)
+
+
+def test_a_latin1_latex_file_is_marked_as_fair_quality() -> None:
+    pytest.importorskip("pylatexenc")
+    from parsers import extract_document_with_quality
+
+    data = ("Caf\xe9 owners measured the tidal flux in every season [1]. " * 5).encode("latin-1")
+    document = extract_document_with_quality("cafe.tex", data)
+
+    assert "Café owners" in document.raw_text
+    assert document.quality.level == "fair"
+    assert any("UTF-8" in reason for reason in document.quality.reasons)
 
 
 def test_unicode_word_document_goes_through_checks_and_exports() -> None:

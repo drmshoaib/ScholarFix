@@ -88,6 +88,7 @@ from feedback.rewrite import (
     words_to_charge,
 )
 from parsers import DocumentTooLarge, extract_document
+from parsers.text_cleanup import decode_text
 from reports.docx_generator import generate_tracked_changes_docx
 from reports.pdf_generator import generate_clean_rewrite_pdf, generate_report_pdf
 from reports.report_generator import generate_markdown_report
@@ -1492,7 +1493,7 @@ def render_bib_control() -> None:
             )
             return
         st.session_state.bib_name = bib_file.name
-        st.session_state.bib_text = data.decode("utf-8", errors="replace")
+        st.session_state.bib_text = decode_text(data)[0]
         st.session_state.reference_results = []
         refresh_findings()
         st.rerun()

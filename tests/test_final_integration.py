@@ -169,3 +169,23 @@ app.render_bib_control()
     assert "is larger than 5 MB" in at.error[0].value
     assert at.session_state["bib_text"] == "" and at.session_state["bib_name"] is None
 
+
+def test_a_latin1_bib_file_keeps_its_accents(monkeypatch) -> None:
+    class Upload:
+        name = "refs.bib"
+
+        def getvalue(self) -> bytes:
+            return "@article{muller, author={M\xfcller, A.}, title={Tides}}".encode("latin-1")
+
+    monkeypatch.setattr(app_module.st, "file_uploader", lambda *args, **kwargs: Upload())
+    at = AppTest.from_string(
+        """
+import app
+app.init_session_state()
+app.st.session_state.check_text = "Tides [1]."
+app.render_bib_control()
+""",
+        default_timeout=TIMEOUT,
+    ).run()
+
+    assert "Müller" in at.session_state["bib_text"]

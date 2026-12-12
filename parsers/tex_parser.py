@@ -25,6 +25,7 @@ from pylatexenc.latex2text import LatexNodes2Text, MacroTextSpec, get_default_la
 
 import config
 from parsers.limits import DocumentTooLarge
+from parsers.text_cleanup import decode_text
 
 _INPUT_RE = re.compile(
     r"\\(?P<command>input|include|subfile|subimport|import|includefrom|inputfrom)\*?"
@@ -71,11 +72,12 @@ class TexExtraction:
 
 
 def decode_source(data: bytes) -> tuple[str, bool]:
-    """Decode LaTeX bytes; returns the text and whether UTF-8 decoding failed."""
-    try:
-        return data.decode("utf-8-sig"), False
-    except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace"), True
+    """Decode LaTeX bytes; returns the text and whether some bytes were not valid UTF-8.
+
+    See ``parsers.text_cleanup.decode_text``: a byte-order mark first, then UTF-8 with any
+    stray byte read as Windows-1252.
+    """
+    return decode_text(data)
 
 
 def strip_comments(source: str) -> str:

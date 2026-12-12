@@ -7,6 +7,7 @@ lines. Word files carry superscript runs that plain text would flatten
 
 from __future__ import annotations
 
+import codecs
 import re
 from collections import Counter
 
@@ -152,3 +153,68 @@ def join_hyphenated_lines(lines: list[str]) -> list[str]:
         if next_index != index + 1:
             result[index + 1] = ""
     return result
+
+
+# ---------------------------------------------------------------------------
+# Decoding plain-text uploads (.tex, .bib)
+# ---------------------------------------------------------------------------
+
+# Byte-order marks, longest first: the UTF-32 LE mark begins with the UTF-16 LE one.
+_BYTE_ORDER_MARKS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF8, "utf-8-sig"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+
+
+def _single_byte_fallback(error: UnicodeError) -> tuple[str, int]:
+    """Read bytes that are not UTF-8 as Windows-1252; its five unused bytes become U+FFFD."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return error.object[error.start : error.end].decode("cp1252", errors="replace"), error.end
+
+
+codecs.register_error("scholarfix-cp1252", _single_byte_fallback)
+
+
+def _utf16_without_mark(data: bytes) -> str | None:
+    """``"utf-16-le"`` or ``"utf-16-be"`` when the start of ``data`` looks like UTF-16 text
+    saved without a byte-order mark (every other byte zero), else ``None``."""
+    sample = data[:4096]
+    if len(sample) < 8 or b"\0" not in sample:
+        return None
+    even = sample[0::2].count(0) / len(sample[0::2])
+    odd = sample[1::2].count(0) / len(sample[1::2])
+    if odd > 0.4 and even < 0.05:
+        return "utf-16-le"
+    if even > 0.4 and odd < 0.05:
+        return "utf-16-be"
+    return None
+
+
+def decode_text(data: bytes) -> tuple[str, bool]:
+    """Decode an uploaded text file. Returns the text and whether some bytes had to be guessed.
+
+    A byte-order mark (UTF-8, UTF-16 or UTF-32) decides the encoding when there is one, and
+    UTF-16 without a mark is recognised by its zero bytes. Otherwise the file is read as UTF-8,
+    and any byte that is not valid UTF-8 is read as Windows-1252, the usual single-byte
+    encoding of older Western European files (a superset of Latin-1's printable characters).
+    So a Latin-1 file keeps its accents, a UTF-8 file with a few stray Latin-1 bytes keeps
+    both, and the five bytes Windows-1252 does not define become U+FFFD. Decoding never fails.
+    """
+    for mark, encoding in _BYTE_ORDER_MARKS:
+        if data.startswith(mark):
+            try:
+                return data.decode(encoding), False
+            except UnicodeDecodeError:
+                return data.decode(encoding, errors="replace"), True
+    wide = _utf16_without_mark(data)
+    if wide:
+        text = data.decode(wide, errors="replace")
+        return text, "\ufffd" in text
+    try:
+        return data.decode("utf-8"), False
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="scholarfix-cp1252"), True
