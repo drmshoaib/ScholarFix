@@ -35,17 +35,16 @@ Of the six medium issues, ACC-4 and ACC-5 concern money and should be fixed befo
 
 ## After the fix pass
 
-Each issue below now has a "Status" line, written by the agent that fixed it; the reviewer's findings are unchanged. The fixes were merged as `ea72793`. Fifteen issues are fixed and one (ACC-1) is partly fixed. The branch was pushed on 12 December 2026 and is not merged into `main`. At `e4cdcbf` the suite gives 942 passed and 63 skipped locally (62 PostgreSQL cases and one LibreOffice case), and 1004 passed and 1 skipped on GitHub Actions, run 48956803480, where the PostgreSQL cases ran; the numbers in this review are those of `4c21a8c`.
+Each issue below now has a "Status" line, written by the agent that fixed it; the reviewer's findings are unchanged. The fixes were merged as `ea72793`. Fifteen issues are fixed and one (ACC-1) is partly fixed. The branch was pushed and merged into `main` on 12 December 2026 (PR #1, merge commit `e33df15`). At `e4cdcbf` the suite gives 942 passed and 63 skipped locally (62 PostgreSQL cases and one LibreOffice case), and 1004 passed and 1 skipped on GitHub Actions, run 48956803480, where the PostgreSQL cases ran; the numbers in this review are those of `4c21a8c`.
 
 - **ACC-1** is partly fixed. The validator now rejects changed signs, comparisons, same-unit order and dropped repeats. Numbers of different units may still move past each other.
 - **ACC-3** is fixed. `.github/workflows/tests.yml` runs the suite against PostgreSQL 16, and a READ COMMITTED isolation fault in the PostgreSQL path is corrected. All 62 PostgreSQL cases passed on a real PostgreSQL 16 server in CI. They have not run against the production provider (Neon or Supabase), which is an optional owner check.
 
-Before taking money, four things remain, and only the owner can do them:
+Before taking money, three things remain, and only the owner can do them:
 
-1. Merge `launch/phase1` into `main`.
-2. Fill in the `[OWNER: ...]` placeholders in the legal pages. Production now refuses to start until they are gone.
-3. Make a Stripe test-mode purchase end to end: the return, the webhook, a closed-tab purchase, a refund and a refund before credit.
-4. Run the OpenAI quality check on a funded account: real rewrites of real papers, the rejection rate and the cost per 1,000 words.
+1. Fill in the `[OWNER: ...]` placeholders in the legal pages. Production now refuses to start until they are gone.
+2. Make a Stripe test-mode purchase end to end: the return, the webhook, a closed-tab purchase, a refund and a refund before credit.
+3. Run the OpenAI quality check on a funded account: real rewrites of real papers, the rejection rate and the cost per 1,000 words.
 
 On PostgreSQL 15 and later the database role also needs `CREATE` on schema `public`. The steps are in `docs/MANUAL_ACTIONS_REQUIRED.md`.
 

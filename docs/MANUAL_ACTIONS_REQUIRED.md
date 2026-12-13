@@ -1,13 +1,12 @@
 # Manual actions required
 
-12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. Four of them hold up taking money: the merge of `launch/phase1` into `main` (section 1), the legal placeholders (section 9), a Stripe test-mode purchase end to end (section 7) and the OpenAI quality check (section 5). `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
+12 December 2026. Everything here needs an account, a decision or a person, so code cannot do it. The items are in the order they depend on each other, grouped by service. Three of them hold up taking money: the legal placeholders (section 9), a Stripe test-mode purchase end to end (section 7) and the OpenAI quality check (section 5). `docs/DEPLOYMENT_GUIDE.md` has the detail behind each section; this list says what to set and how to check it. Never paste a secret into a commit, an issue or a chat.
 
 ## 1. Repository
 
 - [x] Push `launch/phase1` to `origin`. Done on 12 December 2026 with the owner's authorisation.
-- [ ] Review the diff (70 commits since `8d99a82`) and merge `launch/phase1` into `main`. It is not merged. Streamlit Community Cloud deploys from a branch, so nothing below can be tested on the web until this is done.
-  Verify: `git log origin/main --oneline | head -3` shows the merge.
-- [x] Verify the "tests" run for the branch (`.github/workflows/tests.yml`). Done: run 48956803480 at `e4cdcbf` is green (https://github.com/drmshoaib/ScholarFix/actions/runs/48956803480), with 1004 passed and 1 skipped (the LibreOffice round trip) and lint passing. All 62 PostgreSQL cases ran against a real PostgreSQL 16 server, so ACC-3 is fixed. Two earlier runs failed and were fixed (`4fb90e7`, `e4cdcbf`); `docs/TEST_REPORT.md` describes them. Re-check the run after the merge into `main`.
+- [x] Merge `launch/phase1` into `main`. Done on 12 December 2026 with the owner's authorisation, as PR #1 (https://github.com/drmshoaib/ScholarFix/pull/1, merge commit `e33df15`). PR #2 followed the same day (merge commit `b22383d`): a sign-in that cannot start is now reported in a toast, so the header keeps its layout.
+- [x] Verify the "tests" run for the branch (`.github/workflows/tests.yml`). Done: run 48956803480 at `e4cdcbf` is green (https://github.com/drmshoaib/ScholarFix/actions/runs/48956803480), with 1004 passed and 1 skipped (the LibreOffice round trip) and lint passing. All 62 PostgreSQL cases ran against a real PostgreSQL 16 server, so ACC-3 is fixed. Two earlier runs failed and were fixed (`4fb90e7`, `e4cdcbf`); `docs/TEST_REPORT.md` describes them. The runs on `main` after the merges are green too: 48958846758 at `e33df15` and 48971503013 at `b22383d`.
 - [ ] Optional: run the PostgreSQL cases against the production provider (Neon or Supabase), as in section 11.
 - [ ] Confirm `AGENTS.md` and `.claude/` stay out of the commit (they are untracked, by design).
 
@@ -26,12 +25,16 @@
 
 ## 3. Streamlit Community Cloud (the app)
 
-- [ ] share.streamlit.io: deploy the repository, branch `main`, main file `app.py`, Python 3.12 under Advanced settings. Note the app's URL (`https://<app>.streamlit.app`); sections 4 and 8 need it.
+- [x] share.streamlit.io: the app is deployed from branch `main` at https://scholarfix.streamlit.app, and the live site shows the merged pages. Sections 4 and 8 need this URL.
+- [ ] Under the app's Advanced settings, confirm Python 3.12, the version CI uses.
 - [ ] Confirm `packages.txt` (`fonts-dejavu-core`) is picked up, so the clean rewrite PDF keeps Greek letters and accents.
   Verify: after a rewrite, the clean PDF shows α, é and Ł without boxes.
 
 ## 4. Google sign-in
 
+Sign-in and sign-up are one step: the first Google sign-in opens the account and grants the free trial. Until this section is done, pressing Sign in on the live site shows "Sign-in is not available yet".
+
+- [ ] Set `DATABASE_URL` (section 2) before switching sign-in on. Without it the app keeps accounts in a file inside Streamlit's container, which is wiped on every redeploy or restart: accounts and their words would be lost, and the free trial could be claimed again.
 - [ ] Google Cloud Console > APIs & Services > OAuth consent screen (Google Auth Platform): set the app name, support email, the `openid`, `email` and `profile` scopes, and the privacy and terms links. Set the publishing status to "In production"; in "Testing" only listed test users can sign in.
 - [ ] Credentials > Create credentials > OAuth client ID > Web application. Authorised redirect URIs: `https://<app>.streamlit.app/oauth2callback` and, for local work, `http://localhost:8501/oauth2callback`.
 - [ ] Put the client in the Streamlit secrets (section 8), in the `[auth]` block: `redirect_uri`, `cookie_secret`, `client_id`, `client_secret`, `server_metadata_url`. Generate `cookie_secret` with `python -c "import secrets; print(secrets.token_urlsafe(48))"`; the app refuses to start in production with a placeholder or fewer than 32 characters.
