@@ -586,6 +586,21 @@ def brand_html() -> str:
     return f'<div class="brand">{brand_mark()}<span>{escape(APP_NAME)}</span></div>'
 
 
+def icon(name: str) -> str:
+    """A Material Symbols icon as HTML, drawn with the icon font Streamlit already loads."""
+    return f'<span class="ms" aria-hidden="true">{escape(name)}</span>'
+
+
+def section_head(eyebrow: str, title: str, text: str = "", anchor: str = "") -> None:
+    """A section's small label, its heading and, optionally, one line of introduction."""
+    anchor_attr = f' id="{escape(anchor)}"' if anchor else ""
+    lead = f"<p>{escape(text)}</p>" if text else ""
+    st.html(
+        f'<div class="sec-head"{anchor_attr}><div class="eyebrow">{escape(eyebrow)}</div>'
+        f'<h2 class="section-title">{escape(title)}</h2>{lead}</div>'
+    )
+
+
 def render_top_bar(new_document: bool = False) -> None:
     """Brand on the left; the account control and, if asked, a new-document button."""
     with st.container(key="topbar"):
@@ -630,11 +645,13 @@ def render_footer() -> None:
     if CONTACT_EMAIL:
         address = escape(CONTACT_EMAIL)
         links.append(f'<a href="mailto:{address}">{address}</a>')
-    st.html(
-        f"<footer>&copy; {datetime.now().year} {escape(APP_NAME)} &middot; "
-        "Automated checks support your own review; they do not replace it."
-        f'<div class="footer-links">{" &middot; ".join(links)}</div></footer>'
-    )
+    with st.container(key="sec_footer"):
+        st.html(
+            f'<footer><div class="footer-about">{brand_html()}'
+            f'<div class="footer-line">&copy; {datetime.now().year} {escape(APP_NAME)} &middot; '
+            "Automated checks support your own review; they do not replace it.</div></div>"
+            f'<div class="footer-links">{"".join(links)}</div></footer>'
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -652,10 +669,14 @@ def legal_page_text(page: str) -> str:
 
 def render_legal_page(page: str) -> None:
     """Render the privacy notice or the terms of use."""
-    st.html(
-        brand_html() + '<a class="back-link" href="./">&larr; Back to ScholarFix</a>'
-    )
-    st.markdown(legal_page_text(page))
+    with st.container(key="sec_pagehead"):
+        st.html(
+            '<div class="legal-head">'
+            f'<a class="nav-home" href="./" target="_self">{brand_html()}</a>'
+            '<a class="back-link" href="./">&larr; Back to ScholarFix</a></div>'
+        )
+    with st.container(key="sec_legal"):
+        st.markdown(legal_page_text(page))
 
 
 # ---------------------------------------------------------------------------
@@ -979,6 +1000,16 @@ INFO_PAGES = {
     "faq": "Questions",
     "about": "About",
 }
+# Query-parameter value -> (page heading, one line under it).
+PAGE_HEADS = {
+    "how": ("How it works", "Three steps, then what each check looks for."),
+    "pricing": (
+        "Pricing",
+        "The checks are free. You pay only for rewrites, by the word.",
+    ),
+    "faq": ("Questions", "Short answers about files, privacy and rewrites."),
+    "about": ("About ScholarFix", "What it is for and how it handles your manuscript."),
+}
 # Examples on the landing page: key -> (title, description, step to open).
 TRY_CARDS = {
     "citations": (
@@ -1009,7 +1040,7 @@ def render_nav(active: str | None = None) -> None:
         for page, label in INFO_PAGES.items()
     )
     with st.container(key="topbar"):
-        brand, account = st.columns([0.8, 0.2], vertical_alignment="center")
+        brand, account = st.columns([0.84, 0.16], vertical_alignment="center")
         with brand:
             st.html(
                 '<div class="nav">'
@@ -1075,18 +1106,19 @@ def open_example(step: str) -> None:
 def render_try_cards() -> None:
     """Three cards that each open the sample paper at the part they describe."""
     findings = sample_report() or []
-    st.html(
-        '<h2 class="section-title centred" id="try">Try it on our sample paper</h2>'
-        '<div class="section-text centred">A short synthetic LaTeX article on estuary mixing, '
-        "written with deliberate mistakes; the study and its references are invented. Open any "
-        "card to see the full report.</div>"
+    section_head(
+        "Example",
+        "Try it on our sample paper",
+        "A short synthetic LaTeX article on estuary mixing, written with deliberate mistakes; "
+        "the study and its references are invented. Open any card to see the full report.",
+        anchor="try",
     )
     columns = st.columns(len(TRY_CARDS), gap="medium")
     for column, (key, (title, text, step)) in zip(columns, TRY_CARDS.items(), strict=True):
         with column, st.container(key=f"try_{key}"):
             st.html(
                 f'<div class="try-head"><span>{escape(title)}</span>'
-                '<span class="try-arrow">&#8599;</span></div>'
+                f'<span class="try-arrow">{icon("arrow_outward")}</span></div>'
                 f'<div class="try-text">{escape(text)}</div>'
                 f'<div class="try-preview">{try_preview(key, findings)}</div>'
             )
@@ -1106,15 +1138,13 @@ def render_steps() -> None:
         ("Read the report", "Work through the findings, most serious first."),
         ("Improve and download", "Ask for a rewrite if you want one, then download the report."),
     ]
-    for index, (column, (title, text)) in enumerate(
-        zip(st.columns(3, gap="medium"), steps, strict=True), start=1
-    ):
-        with column:
-            st.html(
-                f'<div class="card"><div class="step-number">{index}</div>'
-                f'<div class="card-title">{escape(title)}</div>'
-                f'<div class="card-text">{escape(text)}</div></div>'
-            )
+    cards = "".join(
+        f'<div class="card"><div class="step-number">{index}</div>'
+        f'<div class="card-title">{escape(title)}</div>'
+        f'<div class="card-text">{escape(text)}</div></div>'
+        for index, (title, text) in enumerate(steps, start=1)
+    )
+    st.html(f'<div class="card-grid">{cards}</div>')
 
 
 def pack_lines(plans, price_of) -> list[str]:
@@ -1163,21 +1193,24 @@ def render_pricing() -> None:
     else:
         cards.append(("Word packs", ["Word packs are not on sale yet."]))
 
-    for column, (title, lines) in zip(st.columns(len(cards), gap="medium"), cards, strict=True):
-        body = "<br>".join(escape(line) for line in lines)
-        with column:
-            st.html(
-                f'<div class="card"><div class="card-title">{escape(title)}</div>'
-                f'<div class="card-text">{body}</div></div>'
-            )
+    icons = ("task_alt", "edit_note", "inventory_2")
+    html_cards = "".join(
+        f'<div class="card"><div class="card-icon">{icon(name)}</div>'
+        f'<div class="card-title">{escape(title)}</div>'
+        f'<div class="card-text">{"<br>".join(escape(line) for line in lines)}</div></div>'
+        for name, (title, lines) in zip(icons, cards, strict=True)
+    )
+    st.html(f'<div class="card-grid">{html_cards}</div>')
 
 
 PRIVACY_HTML = (
-    '<div class="privacy"><b>Your manuscript stays yours.</b><br>'
-    "The checks run inside this app. Your file is held in memory for your session and is "
-    "not saved; closing the tab discards it.<br>"
-    "Text leaves the app only when you ask. A rewrite sends the part you choose to "
-    "OpenAI. Verifying references sends your reference list, and nothing else, to Crossref.</div>"
+    '<div class="privacy"><span class="privacy-icon"><span class="ms" aria-hidden="true">lock'
+    "</span></span><div><b>Your manuscript stays yours.</b>"
+    "<p>The checks run inside this app. Your file is held in memory for your session and is "
+    "not saved; closing the tab discards it.</p>"
+    "<p>Text leaves the app only when you ask. A rewrite sends the part you choose to "
+    "OpenAI. Verifying references sends your reference list, and nothing else, to Crossref.</p>"
+    "</div></div>"
 )
 
 
@@ -1186,51 +1219,75 @@ def render_landing() -> None:
     if not st.session_state.get("landing_tracked"):
         st.session_state.landing_tracked = True
         analytics.track("landing_view")
-    render_nav()
-    st.html(
-        '<div class="hero">'
-        '<h1 class="hero-title"><span class="hero-accent">Find the problems</span> in your '
-        "manuscript before a reviewer does</h1>"
-        '<div class="hero-text">Upload a draft paper or thesis chapter. ScholarFix checks your '
-        "citations against your reference list, points out the sentences that are hard to "
-        "read and, if you ask, suggests clearer wording.</div></div>"
-    )
-
-    with st.container(key="upload_card"):
-        uploaded_file = st.file_uploader(
-            "Upload your manuscript",
-            type=["pdf", "docx", "tex"],
-            help="PDF, Word (.docx) or LaTeX (.tex), up to 25 MB.",
-            label_visibility="collapsed",
-        )
-        with st.container(key="upload_actions"):
-            sample, note = st.columns([0.42, 0.58], vertical_alignment="center")
-            with sample:
-                try_sample = st.button(
-                    "Try the sample paper",
-                    icon=":material/description:",
-                    disabled=not SAMPLE_PATH.exists(),
-                )
-            with note:
+    with st.container(key="sec_hero"):
+        render_nav()
+        with st.container(key="hero_grid"):
+            pitch, upload = st.columns([1.15, 1], gap="large", vertical_alignment="center")
+            with pitch:
                 st.html(
-                    '<div class="upload-note">Free, with no account. '
-                    "Your file is not saved.</div>"
+                    '<div class="hero">'
+                    '<span class="hero-tag">For papers and thesis chapters</span>'
+                    '<h1 class="hero-title"><span class="hero-accent">Find the problems</span> '
+                    "in your manuscript before a reviewer does</h1>"
+                    '<p class="hero-text">Upload a draft paper or thesis chapter. ScholarFix '
+                    "checks your citations against your reference list, points out the "
+                    "sentences that are hard to read and, if you ask, suggests clearer "
+                    "wording.</p>"
+                    '<div class="hero-actions">'
+                    f'<a class="ghost" href="#try">See it on a sample paper {icon("south")}</a>'
+                    '<a class="ghost" href="?page=how" target="_self">How it works</a></div>'
+                    '<div class="trust">'
+                    f'<span>{icon("description")}PDF, Word or LaTeX</span>'
+                    f'<span>{icon("format_quote")}Findings quoted from your text</span>'
+                    f'<span>{icon("difference")}Rewrites with every change marked</span>'
+                    "</div></div>"
                 )
+            with upload, st.container(key="upload_card"):
+                st.html('<div class="upload-title">Check your manuscript</div>')
+                uploaded_file = st.file_uploader(
+                    "Upload your manuscript",
+                    type=["pdf", "docx", "tex"],
+                    help="PDF, Word (.docx) or LaTeX (.tex), up to 25 MB.",
+                    label_visibility="collapsed",
+                )
+                with st.container(key="upload_actions"):
+                    sample, note = st.columns([0.46, 0.54], vertical_alignment="center")
+                    with sample:
+                        try_sample = st.button(
+                            "Try the sample paper",
+                            icon=":material/description:",
+                            disabled=not SAMPLE_PATH.exists(),
+                        )
+                    with note:
+                        st.html(
+                            '<div class="upload-note">Free, with no account. '
+                            "Your file is not saved.</div>"
+                        )
+                # Inside the card, so a problem with the file is reported next to the upload.
+                if uploaded_file and load_document(
+                    uploaded_file.name, uploaded_file.getvalue()
+                ):
+                    st.rerun()
+                if try_sample and load_document(
+                    SAMPLE_PATH.name, SAMPLE_PATH.read_bytes(), SAMPLE_NAME
+                ):
+                    st.rerun()
 
-    if uploaded_file and load_document(uploaded_file.name, uploaded_file.getvalue()):
-        st.rerun()
-    if try_sample and load_document(SAMPLE_PATH.name, SAMPLE_PATH.read_bytes(), SAMPLE_NAME):
-        st.rerun()
-
-    render_try_cards()
-    st.html('<h2 class="section-title centred">How it works</h2>')
-    render_steps()
-    st.html(PRIVACY_HTML)
+    with st.container(key="sec_try"):
+        render_try_cards()
+    with st.container(key="sec_how"):
+        section_head(
+            "How it works",
+            "From draft to report in three steps",
+            "The checks start as soon as the file is read, and they need no account.",
+        )
+        render_steps()
+    with st.container(key="sec_privacy"):
+        st.html(PRIVACY_HTML)
 
 
 def render_how_page() -> None:
     """The steps, then what each check looks for and what the app does not do."""
-    st.html('<h1 class="page-title">How it works</h1>')
     render_steps()
     checks = [
         (
@@ -1264,15 +1321,18 @@ def render_how_page() -> None:
             "accept or reject each paragraph and download a Word file with tracked changes.",
         ),
     ]
-    st.html('<h2 class="section-title">What the checks look for</h2>')
-    for title, text in checks:
-        st.html(
-            f'<div class="card list-card"><div class="card-title">{escape(title)}</div>'
-            f'<div class="card-text">{escape(text)}</div></div>'
-        )
+    section_head("The checks", "What the checks look for")
+    icons = ("link", "fact_check", "rule", "short_text", "edit_note")
+    cards = "".join(
+        f'<div class="card"><div class="card-icon">{icon(name)}</div>'
+        f'<div class="card-title">{escape(title)}</div>'
+        f'<div class="card-text">{escape(text)}</div></div>'
+        for name, (title, text) in zip(icons, checks, strict=True)
+    )
+    st.html(f'<div class="card-grid wide-cards">{cards}</div>')
+    section_head("Limits", "What it does not do")
     st.html(
-        '<h2 class="section-title">What it does not do</h2>'
-        '<div class="section-text">ScholarFix checks the writing and the references. It does '
+        '<div class="notice">ScholarFix checks the writing and the references. It does '
         "not judge whether the science is correct, and it does not check for plagiarism. A "
         "scanned PDF contains only images, so it cannot be read; use the Word or LaTeX "
         "version instead. Text taken from a two-column PDF can come out in the wrong order, "
@@ -1282,11 +1342,6 @@ def render_how_page() -> None:
 
 def render_pricing_page() -> None:
     """What is free and what a rewrite costs."""
-    st.html(
-        '<h1 class="page-title">Pricing</h1>'
-        '<div class="section-text">The checks are free. You pay only for rewrites, '
-        "by the word.</div>"
-    )
     render_pricing()
 
 
@@ -1333,16 +1388,15 @@ FAQ = [
 
 def render_faq_page() -> None:
     """Common questions, answered briefly."""
-    st.html('<h1 class="page-title">Questions</h1>')
-    for question, answer in FAQ:
-        with st.expander(question):
+    left, right = st.columns(2, gap="medium")
+    for index, (question, answer) in enumerate(FAQ):
+        with (left if index % 2 == 0 else right).expander(question):
             st.write(answer)
 
 
 def render_about_page() -> None:
     """What ScholarFix is for and how it handles manuscripts."""
     st.html(
-        '<h1 class="page-title">About ScholarFix</h1>'
         '<div class="prose">'
         "<p>Reviewers and editors notice small faults quickly: a citation with no entry in the "
         "reference list, a reference cited nowhere, an abstract over the journal's limit, a "
@@ -1375,11 +1429,19 @@ INFO_RENDERERS = {
 
 def render_info_page(page: str) -> None:
     """One of the information pages, under the same navigation as the landing page."""
-    render_nav(active=page)
-    INFO_RENDERERS[page]()
-    st.html(
-        '<div class="page-cta"><a href="./" target="_self">Check a manuscript &rarr;</a></div>'
-    )
+    title, lead = PAGE_HEADS[page]
+    with st.container(key="sec_pagehead"):
+        render_nav(active=page)
+        st.html(
+            f'<div class="page-head"><h1 class="page-title">{escape(title)}</h1>'
+            f'<p class="page-lead">{escape(lead)}</p></div>'
+        )
+    with st.container(key="sec_body"):
+        INFO_RENDERERS[page]()
+        st.html(
+            '<div class="page-cta"><a href="./" target="_self">Check a manuscript &rarr;</a>'
+            "</div>"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1389,38 +1451,39 @@ def render_info_page(page: str) -> None:
 
 def render_workspace_header() -> str:
     """Render the top bar, the document and the step bar; return the current step."""
-    render_top_bar(new_document=True)
+    with st.container(key="sec_bar"):
+        render_top_bar(new_document=True)
     metrics = readability_metrics(st.session_state.raw_text)
-    st.html(
-        f'<h1 class="doc-name">{escape(st.session_state.file_name)}</h1>'
-        f'<div class="doc-meta">{metrics["words"]:,} words &middot; '
-        f'{metrics["sentences"]:,} sentences &middot; '
-        f'{metrics["avg_sentence_len"]} words per sentence on average</div>'
-    )
-    if is_sample():
-        st.html(
-            '<div class="sample-note"><b>This is our synthetic sample paper.</b> It was written '
-            "with deliberate mistakes so that you can see a full report; the study and its "
-            "references are invented.</div>"
-        )
-
     step = st.session_state.get("step_choice") or st.session_state.last_step
     if step not in STEPS:
         step = STEPS[0]
     st.session_state.last_step = step
-    with st.container(key="stepbar"):
-        for number, (column, name) in enumerate(
-            zip(st.columns(len(STEPS), gap="small"), STEPS, strict=True), start=1
-        ):
-            with column:
-                st.button(
-                    f"{number}. {STEP_LABELS[name]}",
-                    key=f"step_{name}",
-                    type="primary" if name == step else "secondary",
-                    on_click=go_to,
-                    args=(name,),
-                    use_container_width=True,
-                )
+    with st.container(key="sec_dochead"):
+        st.html(
+            f'<h1 class="doc-name">{escape(st.session_state.file_name)}</h1>'
+            f'<div class="doc-meta">{metrics["words"]:,} words &middot; '
+            f'{metrics["sentences"]:,} sentences &middot; '
+            f'{metrics["avg_sentence_len"]} words per sentence on average</div>'
+        )
+        if is_sample():
+            st.html(
+                '<div class="sample-note"><b>This is our synthetic sample paper.</b> It was '
+                "written with deliberate mistakes so that you can see a full report; the study "
+                "and its references are invented.</div>"
+            )
+        with st.container(key="stepbar"):
+            for number, (column, name) in enumerate(
+                zip(st.columns(len(STEPS), gap="small"), STEPS, strict=True), start=1
+            ):
+                with column:
+                    st.button(
+                        f"{number}. {STEP_LABELS[name]}",
+                        key=f"step_{name}",
+                        type="primary" if name == step else "secondary",
+                        on_click=go_to,
+                        args=(name,),
+                        use_container_width=True,
+                    )
     return step
 
 
@@ -2575,7 +2638,13 @@ def render_export_cards() -> None:
 
 
 def main() -> None:
-    """Run the Streamlit application."""
+    """Run the Streamlit application inside one container, so the sections sit flush."""
+    with st.container(key="page"):
+        render_app()
+
+
+def render_app() -> None:
+    """Choose and render the page for this run."""
     apply_css()
     init_monitoring(SENTRY_DSN, APP_ENV)
     page = st.query_params.get("page")
@@ -2621,7 +2690,8 @@ def main() -> None:
             load_document(*document)
 
     if page == "admin":
-        render_admin_page(account_store, is_admin(current_email(), ADMIN_EMAILS))
+        with st.container(key="sec_admin"):
+            render_admin_page(account_store, is_admin(current_email(), ADMIN_EMAILS))
         return
 
     if page in INFO_PAGES:
@@ -2635,12 +2705,13 @@ def main() -> None:
         return
 
     step = render_workspace_header()
-    if step == STEPS[0]:
-        render_report_step()
-    elif step == STEPS[1]:
-        render_improve_step()
-    else:
-        render_export_step()
+    with st.container(key="sec_work"):
+        if step == STEPS[0]:
+            render_report_step()
+        elif step == STEPS[1]:
+            render_improve_step()
+        else:
+            render_export_step()
     render_footer()
 
 

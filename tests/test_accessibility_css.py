@@ -8,15 +8,25 @@ from pathlib import Path
 CSS = (Path(__file__).resolve().parents[1] / "assets" / "style.css").read_text(encoding="utf-8")
 
 # Text rule -> background it is drawn on. Every pair must meet WCAG AA (4.5:1) for body text.
+# The dark bands are a gradient from #0a0f2c with a violet glow of #7c3aed at 55% opacity, so
+# #7c3aed is lighter than any point of them and stands in as their worst case.
 TEXT_ON_BACKGROUND = {
     ".upload-note": "#ffffff",
-    ".doc-meta": "#f8faff",
+    ".doc-meta": "#f5f4fc",
     ".finding-location": "#f9fafb",
     ".finding-confidence": "#ffffff",
     ".tool-status": "#ffffff",
     ".note": "#ffffff",
-    "footer": "#f8faff",
-    ".fb-prompt": "#f8faff",
+    "footer": "#0a0f2c",
+    ".fb-prompt": "#ffffff",
+    ".nav-links a": "#7c3aed",
+    ".hero-text": "#7c3aed",
+    ".page-lead": "#7c3aed",
+    ".trust": "#7c3aed",
+    ".eyebrow": "#f5f4fc",
+    ".sec-head p": "#f5f4fc",
+    ".card-text": "#ffffff",
+    ".try-text": "#ffffff",
     ".panel-label": "#ffffff",
     ".metric-label": "#ffffff",
     ".finding-category": "#f2f4f7",

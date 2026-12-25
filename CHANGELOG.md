@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Rebuilt the pages full width. The landing page has a dark hero with the upload card beside the
+  headline, then the examples, the steps and the privacy note as full-width sections. The
+  information pages, the legal pages and the workspace use the same header, cards and footer.
+- The colours now follow the pen-nib logo: deep indigo and violet in place of blue.
+- A problem with an uploaded file is reported inside the upload card.
+
 - Redesigned the landing page: tabs for How it works, Pricing, Questions and About, a centred
   headline, one large upload card, and three example cards that open the sample paper at the
   part they describe. Added the About, How it works, Pricing and Questions pages.
